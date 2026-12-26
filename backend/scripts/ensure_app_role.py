@@ -26,20 +26,31 @@ def main() -> int:
 
     with psycopg.connect(dsn, autocommit=True) as conn:
         with conn.cursor() as cur:
-            cur.execute("SELECT 1 FROM pg_roles WHERE rolname = %s", (app_user,))
-            exists = cur.fetchone() is not None
-            if not exists:
-                cur.execute(
-                    sql.SQL(
-                        "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD {}"
-                    ).format(sql.Identifier(app_user), sql.Literal(app_password))
-                )
+            cur.execute("SELECT rolsuper FROM pg_roles WHERE rolname = current_user")
+            caller_super = bool(cur.fetchone()[0])
+            cur.execute(
+                "SELECT rolsuper, rolbypassrls FROM pg_roles WHERE rolname = %s",
+                (app_user,),
+            )
+            existing = cur.fetchone()
+            if existing is None:
+                if caller_super:
+                    stmt = "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD {}"
+                else:
+                    stmt = "CREATE ROLE {} LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD {}"
+                cur.execute(sql.SQL(stmt).format(sql.Identifier(app_user), sql.Literal(app_password)))
             else:
-                cur.execute(
-                    sql.SQL(
-                        "ALTER ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD {}"
-                    ).format(sql.Identifier(app_user), sql.Literal(app_password))
-                )
+                app_super, app_bypass = bool(existing[0]), bool(existing[1])
+                if caller_super:
+                    stmt = "ALTER ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD {}"
+                else:
+                    if app_super or app_bypass:
+                        raise RuntimeError(
+                            f"Refusing to use '{app_user}': must not be superuser or BYPASSRLS "
+                            f"(rolsuper={app_super}, rolbypassrls={app_bypass})."
+                        )
+                    stmt = "ALTER ROLE {} LOGIN NOCREATEDB NOCREATEROLE NOINHERIT PASSWORD {}"
+                cur.execute(sql.SQL(stmt).format(sql.Identifier(app_user), sql.Literal(app_password)))
     print(f"[loyaltyflow] Ensured NOBYPASSRLS role '{app_user}' with LOGIN.")
     return 0
 

@@ -94,15 +94,39 @@ def upgrade():
         return
 
     # 1. Create non-superuser, NOBYPASSRLS runtime role (NO password in migration).
+    #    Managed Postgres owners (e.g. Neon's neondb_owner) are non-superuser, and PostgreSQL rejects
+    #    mentioning NOSUPERUSER/NOBYPASSRLS in ALTER ROLE for non-superusers even when already false.
     bind.execute(
         sa.text(
             """
             DO $$
+            DECLARE
+              v_caller_super boolean;
+              v_app record;
             BEGIN
+              SELECT rolsuper INTO v_caller_super FROM pg_roles WHERE rolname = current_user;
               IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'loyalty_app') THEN
-                CREATE ROLE loyalty_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+                IF v_caller_super THEN
+                  CREATE ROLE loyalty_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+                ELSE
+                  CREATE ROLE loyalty_app NOLOGIN NOCREATEDB NOCREATEROLE NOINHERIT;
+                END IF;
               ELSE
-                ALTER ROLE loyalty_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+                SELECT rolsuper, rolbypassrls, rolcreatedb, rolcreaterole, rolinherit
+                  INTO v_app
+                  FROM pg_roles
+                  WHERE rolname = 'loyalty_app';
+                IF v_caller_super THEN
+                  ALTER ROLE loyalty_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;
+                ELSE
+                  IF v_app.rolsuper OR v_app.rolbypassrls THEN
+                    RAISE EXCEPTION 'loyalty_app must not be superuser or have BYPASSRLS (rolsuper=%, rolbypassrls=%)',
+                      v_app.rolsuper, v_app.rolbypassrls;
+                  END IF;
+                  IF v_app.rolcreatedb OR v_app.rolcreaterole OR v_app.rolinherit THEN
+                    ALTER ROLE loyalty_app NOCREATEDB NOCREATEROLE NOINHERIT;
+                  END IF;
+                END IF;
               END IF;
             END $$;
             """
