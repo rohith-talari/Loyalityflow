@@ -1,0 +1,392 @@
+"use client";
+import { FormEvent, useCallback, useEffect, useState } from "react";
+import { ApiError, ownerFetch } from "../../lib/api";
+import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
+
+type MeResponse = {
+  user: { id: string; email: string; role: string; salon_id: string | null };
+  salons: { id: string; name: string; timezone: string }[];
+};
+
+type SettingsData = {
+  salon: {
+    id: string;
+    name: string;
+    timezone: string;
+    cooldown_hours: number;
+    latitude: number | null;
+    longitude: number | null;
+    geofence_radius_meters: number;
+    birthday_emails_enabled: boolean;
+    winback_emails_enabled: boolean;
+    winback_days: number;
+    email_from_name: string;
+    reply_to_email: string;
+  };
+  program: {
+    stamps_required: number;
+    reward_name: string;
+    reward_validity_days: number;
+    referral_bonus_stamps: number;
+  };
+  email_stats: { opted_in: number; opted_out: number; smtp_configured: boolean };
+  staff: { id: string; email: string; full_name: string; role: string; active: boolean }[];
+};
+
+export default function SettingsPage() {
+  const [me, setMe] = useState<MeResponse | null>(null);
+  const [salonId, setSalonId] = useState("");
+  const [data, setData] = useState<SettingsData | null>(null);
+  const [latInput, setLatInput] = useState("");
+  const [lngInput, setLngInput] = useState("");
+  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  useEffect(() => {
+    const req = new URLSearchParams(window.location.search).get("salonId") ?? "";
+    ownerFetch<MeResponse>("/api/auth/me")
+      .then((res) => {
+        setMe(res);
+        const isAdmin = res.user.role === "platform_admin";
+        setSalonId(isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
+      })
+      .catch(() => {
+        window.location.href = "/login?next=/settings";
+      });
+  }, []);
+
+  const load = useCallback(async () => {
+    if (!salonId) return;
+    try {
+      const d = await ownerFetch<SettingsData>(`/api/salons/${encodeURIComponent(salonId)}/settings`);
+      setData(d);
+      setLatInput(d.salon.latitude !== null ? String(d.salon.latitude) : "");
+      setLngInput(d.salon.longitude !== null ? String(d.salon.longitude) : "");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        window.location.href = "/login";
+        return;
+      }
+      setNotice({ kind: "error", text: (e as Error).message });
+    }
+  }, [salonId]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const isOwner = me && ["owner", "platform_admin"].includes(me.user.role);
+  const isAdmin = me?.user.role === "platform_admin";
+
+  async function saveSettings(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const f = new FormData(e.currentTarget);
+    try {
+      await ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/settings`, {
+        method: "PATCH",
+        body: {
+          name: f.get("name"),
+          timezone: f.get("timezone"),
+          cooldown_hours: Number(f.get("cooldown_hours")),
+          geofence_radius_meters: Number(f.get("geofence_radius_meters")),
+          latitude: latInput.trim() === "" ? null : Number(latInput),
+          longitude: lngInput.trim() === "" ? null : Number(lngInput),
+          stamps_required: Number(f.get("stamps_required")),
+          reward_name: f.get("reward_name"),
+          reward_validity_days: Number(f.get("reward_validity_days")),
+          referral_bonus_stamps: Number(f.get("referral_bonus_stamps")),
+          birthday_emails_enabled: f.get("birthday_emails_enabled") === "on",
+          winback_emails_enabled: f.get("winback_emails_enabled") === "on",
+          winback_days: Number(f.get("winback_days")),
+          email_from_name: f.get("email_from_name"),
+          reply_to_email: f.get("reply_to_email"),
+        },
+      });
+      setNotice({ kind: "ok", text: "Settings saved." });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  async function addStaff(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const f = new FormData(form);
+    try {
+      await ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/staff`, {
+        body: {
+          full_name: f.get("full_name"),
+          email: f.get("email"),
+          password: f.get("password"),
+          role: f.get("role"),
+        },
+      });
+      form.reset();
+      setNotice({ kind: "ok", text: "Team member added." });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  async function changePassword(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const f = new FormData(form);
+    try {
+      await ownerFetch("/api/auth/change-password", {
+        body: { current_password: f.get("current_password"), new_password: f.get("new_password") },
+      });
+      form.reset();
+      setNotice({ kind: "ok", text: "Password updated and other sessions revoked." });
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  async function createSalon(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const f = new FormData(form);
+    try {
+      const res = await ownerFetch<{ id: string; name: string }>("/api/admin/salons", {
+        body: {
+          name: f.get("name"),
+          timezone: f.get("timezone"),
+          owner_email: f.get("owner_email") || undefined,
+          owner_password: f.get("owner_password") || undefined,
+        },
+      });
+      form.reset();
+      setNotice({ kind: "ok", text: `Provisioned salon "${res.name}" (${res.id})` });
+      const refreshed = await ownerFetch<MeResponse>("/api/auth/me");
+      setMe(refreshed);
+      setSalonId(res.id);
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  return (
+    <OwnerShell title="SETTINGS" brandName={data?.salon.name} salonId={salonId}>
+      <p className="eyebrow">Configuration</p>
+      <h1 className="title">
+        Salon <em>settings.</em>
+      </h1>
+
+      {notice && (
+        <p className={`toast ${notice.kind === "error" ? "error" : "ok"}`} role="status">
+          {notice.text}
+        </p>
+      )}
+      {!data && !notice && <LoadingPanel text="Loading settings…" />}
+
+      {data && (
+        <>
+          <form className="panel" onSubmit={saveSettings}>
+            <h2 style={{ marginTop: 0 }}>Location &amp; check-in rules</h2>
+            <label htmlFor="st-name">
+              Salon name
+              <input id="st-name" className="field" name="name" defaultValue={data.salon.name} key={`n-${data.salon.id}`} required disabled={!isOwner} />
+            </label>
+            <label htmlFor="st-tz">
+              IANA timezone
+              <input id="st-tz" className="field mono" name="timezone" list="iana-tz-list" defaultValue={data.salon.timezone} key={`tz-${data.salon.id}`} required disabled={!isOwner} />
+              <datalist id="iana-tz-list">
+                {COMMON_TIMEZONES.map((tz) => (
+                  <option key={tz} value={tz} />
+                ))}
+              </datalist>
+            </label>
+            <div className="grid-2">
+              <label htmlFor="st-lat">
+                Latitude
+                <input id="st-lat" className="field mono" type="number" step="any" value={latInput} onChange={(e) => setLatInput(e.target.value)} placeholder="12.9716" disabled={!isOwner} />
+              </label>
+              <label htmlFor="st-lng">
+                Longitude
+                <input id="st-lng" className="field mono" type="number" step="any" value={lngInput} onChange={(e) => setLngInput(e.target.value)} placeholder="77.5946" disabled={!isOwner} />
+              </label>
+            </div>
+            {isOwner && (
+              <button
+                type="button"
+                className="button secondary lg"
+                style={{ marginBottom: 14 }}
+                onClick={() => {
+                  if (!navigator.geolocation) {
+                    setNotice({ kind: "error", text: "Geolocation is not supported in this browser." });
+                    return;
+                  }
+                  navigator.geolocation.getCurrentPosition(
+                    (pos) => {
+                      setLatInput(pos.coords.latitude.toFixed(6));
+                      setLngInput(pos.coords.longitude.toFixed(6));
+                      setNotice({ kind: "ok", text: "Captured coordinates — tap Save settings to apply." });
+                    },
+                    () => setNotice({ kind: "error", text: "Location permission denied. Enter coordinates manually." }),
+                    { enableHighAccuracy: true, timeout: 10000 }
+                  );
+                }}
+              >
+                Use my current location
+              </button>
+            )}
+            <div className="grid-2">
+              <label htmlFor="st-rad">
+                Radius (meters)
+                <input id="st-rad" className="field" name="geofence_radius_meters" type="number" min={10} max={5000} defaultValue={data.salon.geofence_radius_meters} key={`gr-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+              <label htmlFor="st-cd">
+                Cooldown (hours)
+                <input id="st-cd" className="field" name="cooldown_hours" type="number" min={0} max={168} defaultValue={data.salon.cooldown_hours} key={`cd-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+            </div>
+
+            <h3>Reward rules</h3>
+            <label htmlFor="st-rn">
+              Reward name
+              <input id="st-rn" className="field" name="reward_name" defaultValue={data.program.reward_name} key={`rn-${data.salon.id}`} required disabled={!isOwner} />
+            </label>
+            <div className="grid-2">
+              <label htmlFor="st-sr">
+                Stamps required
+                <input id="st-sr" className="field" name="stamps_required" type="number" min={2} max={50} defaultValue={data.program.stamps_required} key={`sr-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+              <label htmlFor="st-rv">
+                Validity (days)
+                <input id="st-rv" className="field" name="reward_validity_days" type="number" min={1} max={365} defaultValue={data.program.reward_validity_days} key={`rv-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+              <label htmlFor="st-rb">
+                Referral bonus
+                <input id="st-rb" className="field" name="referral_bonus_stamps" type="number" min={0} max={10} defaultValue={data.program.referral_bonus_stamps} key={`rb-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+              <label htmlFor="st-wb">
+                Win-back (days)
+                <input id="st-wb" className="field" name="winback_days" type="number" min={1} max={365} defaultValue={data.salon.winback_days} key={`wb-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+            </div>
+
+            <h3>Email campaigns</h3>
+            <div className="grid-2">
+              <label htmlFor="st-ef">
+                From name
+                <input id="st-ef" className="field" name="email_from_name" defaultValue={data.salon.email_from_name} key={`ef-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+              <label htmlFor="st-rt">
+                Reply-to email
+                <input id="st-rt" className="field" name="reply_to_email" type="email" defaultValue={data.salon.reply_to_email} key={`rt-${data.salon.id}`} disabled={!isOwner} />
+              </label>
+            </div>
+            <label className="check">
+              <input type="checkbox" name="birthday_emails_enabled" defaultChecked={data.salon.birthday_emails_enabled} key={`be-${data.salon.id}`} disabled={!isOwner} />
+              <span>Send birthday emails to opted-in clients</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" name="winback_emails_enabled" defaultChecked={data.salon.winback_emails_enabled} key={`we-${data.salon.id}`} disabled={!isOwner} />
+              <span>Send win-back emails after inactivity window</span>
+            </label>
+            <div className="row between muted small" style={{ margin: "10px 0 14px" }}>
+              <span>Opted in: {data.email_stats.opted_in}</span>
+              <span>Opted out: {data.email_stats.opted_out}</span>
+              <span>SMTP: {data.email_stats.smtp_configured ? "configured" : "not set"}</span>
+            </div>
+            {isOwner && <button className="button lg">Save settings</button>}
+          </form>
+
+          <section className="panel">
+            <h2 style={{ marginTop: 0 }}>Team members</h2>
+            {data.staff.map((m) => (
+              <div className="item" key={m.id}>
+                <div>
+                  <strong>{m.email}</strong>
+                  <div className="muted small">
+                    {m.role} {!m.active && "• deactivated"}
+                  </div>
+                </div>
+                {isOwner && m.active && (m.role !== "owner" || isAdmin) && m.id !== me?.user.id && (
+                  <button
+                    type="button"
+                    className="button danger"
+                    onClick={() =>
+                      ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/staff/${m.id}/deactivate`, { body: {} })
+                        .then(() => {
+                          setNotice({ kind: "ok", text: `Deactivated ${m.email}` });
+                          return load();
+                        })
+                        .catch((err) => setNotice({ kind: "error", text: (err as Error).message }))
+                    }
+                  >
+                    Deactivate
+                  </button>
+                )}
+              </div>
+            ))}
+            {isOwner && (
+              <form onSubmit={addStaff} style={{ marginTop: 18, paddingTop: 14, borderTop: "1px solid var(--border-hairline)" }}>
+                <h3 style={{ marginTop: 0 }}>Add team member</h3>
+                <label>
+                  Full name
+                  <input className="field" name="full_name" />
+                </label>
+                <label>
+                  Email
+                  <input className="field" name="email" type="email" required />
+                </label>
+                <label>
+                  Temporary password (10+ chars)
+                  <input className="field" name="password" type="password" minLength={10} required />
+                </label>
+                <label>
+                  Role
+                  <select className="field" name="role">
+                    <option value="staff">Staff</option>
+                    <option value="manager">Manager</option>
+                    {isAdmin && <option value="owner">Owner</option>}
+                  </select>
+                </label>
+                <button className="button lg">Add team member</button>
+              </form>
+            )}
+          </section>
+
+          <form className="panel" onSubmit={changePassword}>
+            <h2 style={{ marginTop: 0 }}>Change my password</h2>
+            <label htmlFor="pw-cur">
+              Current password
+              <input id="pw-cur" className="field" name="current_password" type="password" required />
+            </label>
+            <label htmlFor="pw-new">
+              New password (10+ chars)
+              <input id="pw-new" className="field" name="new_password" type="password" minLength={10} required />
+            </label>
+            <button className="button secondary lg">Update password</button>
+          </form>
+
+          {isAdmin && (
+            <form className="panel" onSubmit={createSalon}>
+              <h2 style={{ marginTop: 0 }}>Platform admin • Provision salon</h2>
+              <label htmlFor="ad-name">
+                Salon name
+                <input id="ad-name" className="field" name="name" required />
+              </label>
+              <label htmlFor="ad-tz">
+                Timezone
+                <input id="ad-tz" className="field mono" name="timezone" list="iana-tz-list" defaultValue="Asia/Kolkata" required />
+              </label>
+              <label htmlFor="ad-email">
+                Owner email (optional)
+                <input id="ad-email" className="field" name="owner_email" type="email" />
+              </label>
+              <label htmlFor="ad-pass">
+                Owner password (optional, 10+ chars)
+                <input id="ad-pass" className="field" name="owner_password" type="password" minLength={10} />
+              </label>
+              <button className="button lg">Create salon</button>
+            </form>
+          )}
+        </>
+      )}
+    </OwnerShell>
+  );
+}

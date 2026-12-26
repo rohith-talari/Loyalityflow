@@ -1,0 +1,472 @@
+"use client";
+import { useCallback, useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ApiError,
+  clearJustSignedUp,
+  clearPendingScan,
+  customerFetch,
+  generateIdempotencyKey,
+  peekJustSignedUp,
+  readPendingScan,
+  savePendingScan,
+} from "../../lib/api";
+import { AddToHomeScreen, CustomerShell, Stamps, formatLocalDateTime } from "../../lib/ui";
+
+type ScanResult = {
+  already_stamped: boolean;
+  member_code: string;
+  salon_name: string | null;
+  timezone: string | null;
+  stamps: number;
+  lifetime_stamps: number;
+  required: number;
+  program_reward_name: string | null;
+  loyalty_badge: string;
+  badge_display: string;
+  reward_ready: boolean;
+  newly_unlocked_badges: string[];
+  next_badge: string | null;
+  stamps_to_next_badge: number;
+  badge_progress_pct: number;
+  reward_unlocked: boolean;
+  reward_name: string | null;
+  reward_code: string | null;
+  distance_meters: number | null;
+  next_eligible_at: string | null;
+};
+
+type FriendlyError = {
+  kind:
+    | "expired_after_signup"
+    | "expired"
+    | "cooldown"
+    | "too_far"
+    | "location_blocked"
+    | "location_unavailable"
+    | "salon_location_not_set"
+    | "wrong_salon"
+    | "offline"
+    | "generic";
+  eyebrow: string;
+  title: string;
+  message: string;
+  actionLabel: string;
+  actionHref?: string;
+  salonName?: string;
+  showLocationSteps?: boolean;
+  showBronzeBadge?: boolean;
+};
+
+function badgeClass(tier: string): string {
+  const k = tier.toLowerCase();
+  if (k === "vip") return "badge-hero vip";
+  if (k === "gold") return "badge-hero gold";
+  if (k === "silver") return "badge-hero silver";
+  return "badge-hero bronze";
+}
+
+function mapGeolocationError(err: GeolocationPositionError | { code?: number }): FriendlyError {
+  if (err && err.code === 1) {
+    return {
+      kind: "location_blocked",
+      eyebrow: "Location needed",
+      title: "Location is blocked",
+      message: "Allow location so we can confirm you are inside the salon, then try again.",
+      actionLabel: "Try again",
+      showLocationSteps: true,
+    };
+  }
+  return {
+    kind: "location_unavailable",
+    eyebrow: "Location unavailable",
+    title: "Couldn't find your location",
+    message: "Turn on location services, step closer to a window if needed, and try again.",
+    actionLabel: "Try again",
+  };
+}
+
+function mapApiError(e: unknown, justSignedUp: boolean): FriendlyError {
+  if (e instanceof ApiError) {
+    if (e.isNetworkError || e.code === "network_error") {
+      return {
+        kind: "offline",
+        eyebrow: "Offline",
+        title: "No internet connection",
+        message: "Check your mobile data or Wi-Fi and try again.",
+        actionLabel: "Try again",
+      };
+    }
+
+    const tz = typeof e.data.timezone === "string" ? e.data.timezone : undefined;
+    const salonName = typeof e.data.salon_name === "string" ? e.data.salon_name : "the salon";
+    const nextEligible = typeof e.data.next_eligible_at === "string" ? e.data.next_eligible_at : null;
+    const distance = typeof e.data.distance_meters === "number" ? Math.round(e.data.distance_meters) : null;
+
+    if (e.status === 410 || e.code === "qr_expired") {
+      if (justSignedUp) {
+        return {
+          kind: "expired_after_signup",
+          eyebrow: "Account saved",
+          title: "Please scan again",
+          message:
+            "Your account and Bronze badge are safe. The salon QR expired while you signed up — scan the new QR on screen for your first stamp.",
+          actionLabel: "View my card",
+          actionHref: "/card",
+          showBronzeBadge: true,
+        };
+      }
+      return {
+        kind: "expired",
+        eyebrow: "Expired QR",
+        title: "This QR expired",
+        message: "Scan the latest QR on the salon screen to collect your stamp.",
+        actionLabel: "View my card",
+        actionHref: "/card",
+      };
+    }
+
+    if (e.code === "cooldown_active") {
+      const returnAt = nextEligible ? formatLocalDateTime(nextEligible, tz) : "tomorrow";
+      return {
+        kind: "cooldown",
+        eyebrow: "Already stamped",
+        title: "Already stamped today",
+        message: `You can collect your next stamp after ${returnAt}.`,
+        actionLabel: "View my card",
+        actionHref: "/card",
+        salonName: typeof e.data.salon_name === "string" ? e.data.salon_name : undefined,
+      };
+    }
+
+    if (e.code === "out_of_range" || e.status === 403) {
+      if (e.code === "salon_mismatch") {
+        return {
+          kind: "wrong_salon",
+          eyebrow: "Different salon",
+          title: "Wrong salon account",
+          message: "This QR is for a different salon than the account you're signed into.",
+          actionLabel: "View my card",
+          actionHref: "/card",
+        };
+      }
+      return {
+        kind: "too_far",
+        eyebrow: "Too far away",
+        title: "Move closer to the salon",
+        message: distance
+          ? `You look about ${distance} m away from ${salonName}. Step inside and try again.`
+          : `Step inside ${salonName} and try again.`,
+        actionLabel: "Try again",
+        salonName: typeof e.data.salon_name === "string" ? e.data.salon_name : undefined,
+      };
+    }
+
+    if (e.code === "salon_location_not_set") {
+      return {
+        kind: "salon_location_not_set",
+        eyebrow: "Setup needed",
+        title: "Salon location isn't set",
+        message: "Ask the salon staff to save their location in Settings, then try again.",
+        actionLabel: "Try again",
+      };
+    }
+  }
+
+  return {
+    kind: "generic",
+    eyebrow: "Try again",
+    title: "Couldn't add your stamp",
+    message: "Something got in the way. Please try again.",
+    actionLabel: "Try again",
+  };
+}
+
+export default function ScanPage() {
+  const [salonId, setSalonId] = useState("");
+  const [qrToken, setQrToken] = useState("");
+  const [missingQr, setMissingQr] = useState(false);
+  const [statusMsg, setStatusMsg] = useState("Checking your account…");
+  const [busy, setBusy] = useState(true);
+  const [friendlyError, setFriendlyError] = useState<FriendlyError | null>(null);
+  const [result, setResult] = useState<ScanResult | null>(null);
+  const [wasNewSignup, setWasNewSignup] = useState(false);
+  const autoAttempted = useRef(false);
+  const attemptKeyRef = useRef<string>("");
+
+  const attemptStamp = useCallback(async (sid: string, tok: string) => {
+    setBusy(true);
+    setFriendlyError(null);
+    setResult(null);
+    setStatusMsg("Checking your account…");
+    savePendingScan(sid, tok);
+
+    try {
+      await customerFetch("/api/customer/auth/me");
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 401) {
+        const joinUrl = `/join?salon=${encodeURIComponent(sid)}&token=${encodeURIComponent(tok)}`;
+        window.location.replace(joinUrl);
+        return;
+      }
+      setFriendlyError(mapApiError(e, false));
+      setBusy(false);
+      return;
+    }
+
+    const justSignedUp = peekJustSignedUp();
+    setWasNewSignup(justSignedUp);
+
+    setStatusMsg("Checking your location to confirm you're inside the salon.");
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setFriendlyError({
+        kind: "location_unavailable",
+        eyebrow: "Location unavailable",
+        title: "Location isn't available",
+        message: "Open this link in Chrome or Safari with location turned on, then try again.",
+        actionLabel: "Try again",
+      });
+      setBusy(false);
+      return;
+    }
+
+    let pos: GeolocationPosition;
+    try {
+      pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+        navigator.geolocation.getCurrentPosition(resolve, reject, {
+          enableHighAccuracy: true,
+          timeout: 12000,
+          maximumAge: 15000,
+        });
+      });
+    } catch (geoErr) {
+      setFriendlyError(mapGeolocationError(geoErr as GeolocationPositionError));
+      setBusy(false);
+      return;
+    }
+
+    setStatusMsg("Adding your stamp…");
+    if (!attemptKeyRef.current) {
+      attemptKeyRef.current = generateIdempotencyKey();
+    }
+
+    try {
+      const data = await customerFetch<ScanResult>("/api/customer/scan", {
+        idempotencyKey: attemptKeyRef.current,
+        body: {
+          salon_id: sid,
+          qr_token: tok,
+          latitude: pos.coords.latitude,
+          longitude: pos.coords.longitude,
+          accuracy_meters: pos.coords.accuracy,
+        },
+      });
+      clearPendingScan();
+      clearJustSignedUp();
+      setResult(data);
+    } catch (e) {
+      if (e instanceof ApiError && (e.status === 410 || e.code === "qr_expired" || e.code === "cooldown_active")) {
+        clearPendingScan();
+        clearJustSignedUp();
+      }
+      if (e instanceof ApiError && e.code !== "network_error") {
+        attemptKeyRef.current = "";
+      }
+      setFriendlyError(mapApiError(e, justSignedUp));
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const p = new URLSearchParams(window.location.search);
+    let sid = p.get("salon") || p.get("salonId") || "";
+    let tok = p.get("token") || "";
+
+    if (sid && tok) {
+      savePendingScan(sid, tok);
+    } else {
+      const saved = readPendingScan();
+      if (saved) {
+        sid = sid || saved.salonId;
+        tok = tok || saved.qrToken;
+      }
+    }
+
+    if (!sid || !tok) {
+      setMissingQr(true);
+      setBusy(false);
+      return;
+    }
+
+    setSalonId(sid);
+    setQrToken(tok);
+    if (!autoAttempted.current) {
+      autoAttempted.current = true;
+      void attemptStamp(sid, tok);
+    }
+  }, [attemptStamp]);
+
+  const showFirstStampOffer = Boolean(result && !result.already_stamped && result.lifetime_stamps === 1);
+  const rewardLabel = result?.program_reward_name || "your free reward";
+  const remainingForReward = result ? Math.max(0, result.required - result.stamps) : 0;
+
+  return (
+    <CustomerShell
+      title="CHECK-IN"
+      brandName={result?.salon_name ?? friendlyError?.salonName ?? undefined}
+      showNav={!busy}
+    >
+      {missingQr && (
+        <section className="card">
+          <p className="eyebrow">Stamp Check-In</p>
+          <h2>Scan the salon QR</h2>
+          <p className="muted small" style={{ margin: "10px 0 20px" }}>
+            Open your phone&apos;s normal camera and point it at the QR code on the salon screen.
+          </p>
+          <Link className="button lg" href="/card">
+            View my card
+          </Link>
+        </section>
+      )}
+
+      {!missingQr && busy && (
+        <section className="card" role="status" aria-live="polite">
+          <p className="eyebrow">Just a moment</p>
+          <h2>Collecting your stamp</h2>
+          <p className="muted small" style={{ margin: "10px 0 0" }}>
+            {statusMsg}
+          </p>
+          <div className="skeleton" style={{ width: "68%", margin: "18px auto 8px" }} />
+          <div className="skeleton" style={{ width: "48%", margin: "8px auto" }} />
+        </section>
+      )}
+
+      {!missingQr && !busy && friendlyError && (
+        <section className="card" role="alert">
+          <p className="eyebrow">{friendlyError.eyebrow}</p>
+          <h2>{friendlyError.title}</h2>
+          {friendlyError.showBronzeBadge && (
+            <div>
+              <span className="badge-hero bronze">★ Bronze badge unlocked</span>
+            </div>
+          )}
+          <p className="muted small" style={{ margin: "10px 0 18px" }}>
+            {friendlyError.message}
+          </p>
+
+          {friendlyError.showLocationSteps && (
+            <div className="steps-list">
+              <div>
+                <h3>Android (Chrome)</h3>
+                <p>Tap the lock or tune icon beside the address bar → Permissions → Location → Allow.</p>
+              </div>
+              <div>
+                <h3>iPhone (Safari)</h3>
+                <p>Open Settings → Privacy &amp; Security → Location Services → Safari Websites → While Using.</p>
+              </div>
+            </div>
+          )}
+
+          {friendlyError.actionHref ? (
+            <Link className="button lg" href={friendlyError.actionHref}>
+              {friendlyError.actionLabel}
+            </Link>
+          ) : (
+            <button
+              type="button"
+              className="button lg"
+              onClick={() => void attemptStamp(salonId, qrToken)}
+            >
+              {friendlyError.actionLabel}
+            </button>
+          )}
+        </section>
+      )}
+
+      {!missingQr && !busy && result && (
+        <>
+          <section className="card stamp-pop" role="status" aria-live="polite">
+            <p className="eyebrow">
+              {result.already_stamped
+                ? "Already stamped today"
+                : wasNewSignup || result.lifetime_stamps === 1
+                  ? "Welcome — first stamp added"
+                  : "Stamp added"}
+            </p>
+            <h2>
+              {result.already_stamped
+                ? "Already checked in"
+                : result.reward_unlocked
+                  ? "Reward unlocked!"
+                  : "You're stamped!"}
+            </h2>
+
+            {result.already_stamped && result.next_eligible_at && (
+              <p className="muted small" style={{ margin: "8px 0 4px" }}>
+                Come back after {formatLocalDateTime(result.next_eligible_at, result.timezone ?? undefined)} for your
+                next stamp.
+              </p>
+            )}
+
+            <div>
+              <span className={badgeClass(result.loyalty_badge)}>★ {result.loyalty_badge} badge</span>
+            </div>
+
+            {result.newly_unlocked_badges.length > 0 && !result.already_stamped && (
+              <p className="toast ok" style={{ margin: "12px 0 4px" }}>
+                New badge: <strong>{result.newly_unlocked_badges.join(", ")}</strong>
+              </p>
+            )}
+
+            <Stamps filled={result.stamps} total={result.required} animate={!result.already_stamped} />
+
+            <p style={{ margin: "0 0 6px", fontWeight: 500 }}>
+              {result.stamps} of {result.required} stamps
+            </p>
+
+            {result.reward_unlocked && result.reward_name ? (
+              <div className="toast ok" style={{ margin: "12px 0" }}>
+                <strong>{result.reward_name}</strong> is ready. Show code{" "}
+                <span className="mono">{result.reward_code}</span> at the counter.
+              </div>
+            ) : (
+              <p className="muted small" style={{ margin: "0 0 10px" }}>
+                {result.reward_ready
+                  ? `Your reward is ready: ${rewardLabel}`
+                  : `${remainingForReward} more stamp${remainingForReward === 1 ? "" : "s"} to ${rewardLabel}`}
+              </p>
+            )}
+
+            <div className="stat-summary">
+              <div className="row between" style={{ gap: 6 }}>
+                <span className="small" style={{ color: "var(--text-warm)", fontWeight: 500 }}>
+                  {result.next_badge ? `Next badge: ${result.next_badge}` : "Top badge reached"}
+                </span>
+                <span className="small muted">
+                  {result.next_badge ? `${result.stamps_to_next_badge} to go` : "VIP"}
+                </span>
+              </div>
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-valuenow={result.badge_progress_pct}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                style={{ marginBottom: 4 }}
+              >
+                <div className="progress-fill" style={{ width: `${result.badge_progress_pct}%` }} />
+              </div>
+            </div>
+
+            <Link className="button lg" href="/card">
+              View my card
+            </Link>
+          </section>
+
+          <AddToHomeScreen eligible={showFirstStampOffer} />
+        </>
+      )}
+    </CustomerShell>
+  );
+}

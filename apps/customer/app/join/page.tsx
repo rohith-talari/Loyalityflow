@@ -1,0 +1,286 @@
+"use client";
+import { FormEvent, useEffect, useState } from "react";
+import Link from "next/link";
+import {
+  customerFetch,
+  fetchDefaultSalonId,
+  markJustSignedUp,
+  readPendingScan,
+  savePendingScan,
+} from "../../lib/api";
+import { CustomerShell, friendlyAuthError } from "../../lib/ui";
+
+type SalonPublic = {
+  salon_id: string;
+  name: string;
+  stamps_required: number;
+  reward_name: string;
+  reward_validity_days: number;
+  privacy_policy_version: string;
+};
+
+export default function JoinPage() {
+  const [salonId, setSalonId] = useState("");
+  const [qrToken, setQrToken] = useState("");
+  const [salon, setSalon] = useState<SalonPublic | null>(null);
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [phone, setPhone] = useState("");
+  const [birthday, setBirthday] = useState("");
+  const [refCode, setRefCode] = useState("");
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [marketingOk, setMarketingOk] = useState(false);
+  const [codeSent, setCodeSent] = useState(false);
+  const [maskedEmail, setMaskedEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search);
+    setRefCode((q.get("ref") || "").toUpperCase());
+    const saved = readPendingScan();
+    const explicitSalon = q.get("salon") || q.get("salonId") || saved?.salonId || "";
+    const explicitToken = q.get("token") || saved?.qrToken || "";
+    if (explicitToken) setQrToken(explicitToken);
+    if (explicitSalon && explicitToken) savePendingScan(explicitSalon, explicitToken);
+
+    const init = async () => {
+      const sid = explicitSalon || (await fetchDefaultSalonId());
+      if (!sid) {
+        setError("Open the QR code from your salon to join.");
+        return;
+      }
+      setSalonId(sid);
+      if (explicitToken) savePendingScan(sid, explicitToken);
+      try {
+        const d = await customerFetch<SalonPublic>(`/api/salons/${encodeURIComponent(sid)}/public`, {
+          skipRefresh: true,
+        });
+        setSalon(d);
+      } catch (e) {
+        setError(friendlyAuthError(e));
+      }
+    };
+    void init();
+  }, []);
+
+  const loginParams = new URLSearchParams();
+  if (salonId) loginParams.set("salon", salonId);
+  if (qrToken) loginParams.set("token", qrToken);
+  const loginHref = loginParams.toString() ? `/login?${loginParams.toString()}` : "/login";
+
+  async function requestCode(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await customerFetch<{ email_masked: string }>("/api/customer/auth/signup/request-code", {
+        skipRefresh: true,
+        body: {
+          salon_id: salonId,
+          name,
+          email,
+          phone: phone.trim() || undefined,
+          birthday: birthday || undefined,
+          ref: refCode.trim() || undefined,
+          terms_accepted: termsAccepted,
+          marketing_ok: marketingOk,
+        },
+      });
+      setMaskedEmail(res.email_masked);
+      setCodeSent(true);
+      setNotice(`We sent a 6-digit code to ${res.email_masked}.`);
+    } catch (err) {
+      setError(friendlyAuthError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyCode(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    try {
+      await customerFetch("/api/customer/auth/verify-code", {
+        skipRefresh: true,
+        body: { salon_id: salonId, email, code: code.trim(), purpose: "signup" },
+      });
+      const saved = readPendingScan();
+      const targetSalon = salonId || saved?.salonId || "";
+      const targetToken = qrToken || saved?.qrToken || "";
+      if (targetSalon && targetToken) {
+        savePendingScan(targetSalon, targetToken);
+        markJustSignedUp();
+        window.location.href = `/scan?salon=${encodeURIComponent(targetSalon)}&token=${encodeURIComponent(targetToken)}`;
+        return;
+      }
+      window.location.href = "/card";
+    } catch (err) {
+      setError(friendlyAuthError(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <CustomerShell title="JOIN" brandName={salon?.name} showNav={false}>
+      <p className="eyebrow">{salon?.name ?? "Welcome"}</p>
+      <h1 className="title">
+        Start your <em>stamp card.</em>
+      </h1>
+
+      <div className="reward-banner">
+        <strong>{salon?.reward_name ?? "A free reward"}</strong> after{" "}
+        <strong>{salon?.stamps_required ?? 8}</strong> visits • Bronze badge on signup
+      </div>
+
+      {notice && (
+        <p className="toast ok" role="status">
+          {notice}
+        </p>
+      )}
+      {error && (
+        <p className="toast error" role="alert">
+          {error}
+        </p>
+      )}
+
+      {!codeSent ? (
+        <form className="panel" onSubmit={requestCode}>
+          <label htmlFor="j-name">
+            Your name
+            <input
+              id="j-name"
+              className="field"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              maxLength={160}
+              required
+              autoComplete="name"
+              placeholder="Alex Morgan"
+            />
+          </label>
+          <label htmlFor="j-email">
+            Email
+            <input
+              id="j-email"
+              className="field"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              maxLength={255}
+              required
+              autoComplete="email"
+              placeholder="alex@example.com"
+            />
+          </label>
+
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={termsAccepted}
+              onChange={(e) => setTermsAccepted(e.target.checked)}
+              required
+            />
+            <span>I agree to the terms and privacy policy.</span>
+          </label>
+          <label className="check">
+            <input type="checkbox" checked={marketingOk} onChange={(e) => setMarketingOk(e.target.checked)} />
+            <span>Email me birthday offers (optional).</span>
+          </label>
+
+          <details className="details-optional">
+            <summary>+ Add phone, birthday or referral code (optional)</summary>
+            <label htmlFor="j-phone">
+              Phone
+              <input
+                id="j-phone"
+                className="field"
+                type="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                maxLength={32}
+                autoComplete="tel"
+                placeholder="+91 98765 43210"
+              />
+            </label>
+            <label htmlFor="j-bday">
+              Birthday
+              <input
+                id="j-bday"
+                className="field"
+                type="date"
+                value={birthday}
+                onChange={(e) => setBirthday(e.target.value)}
+              />
+            </label>
+            <label htmlFor="j-ref">
+              Referral code
+              <input
+                id="j-ref"
+                className="field mono"
+                value={refCode}
+                onChange={(e) => setRefCode(e.target.value.toUpperCase())}
+                maxLength={16}
+                placeholder="ABCD1234"
+              />
+            </label>
+          </details>
+
+          <button className="button lg" disabled={busy || !salonId || !termsAccepted}>
+            {busy ? "Sending code…" : "Send 6-digit code"}
+          </button>
+
+          <p className="muted small" style={{ textAlign: "center", marginBottom: 0, marginTop: 14 }}>
+            Already have a card?{" "}
+            <Link href={loginHref} className="inline-link">
+              Log in
+            </Link>
+          </p>
+        </form>
+      ) : (
+        <form className="panel" onSubmit={verifyCode}>
+          <p className="small muted" style={{ marginTop: 0 }}>
+            Enter the code sent to <strong>{maskedEmail}</strong>.
+          </p>
+          <label htmlFor="j-code">
+            6-digit code
+            <input
+              id="j-code"
+              className="field mono"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              placeholder="123456"
+              required
+              autoFocus
+              style={{ fontSize: 24, letterSpacing: "0.24em", textAlign: "center" }}
+            />
+          </label>
+          <button className="button lg" disabled={busy || code.length !== 6}>
+            {busy ? "Verifying…" : qrToken ? "Verify & collect stamp" : "Verify & open card"}
+          </button>
+          <button
+            type="button"
+            className="button secondary lg"
+            style={{ marginTop: 10 }}
+            onClick={() => {
+              setCodeSent(false);
+              setCode("");
+              setError("");
+            }}
+          >
+            Back / change email
+          </button>
+        </form>
+      )}
+    </CustomerShell>
+  );
+}

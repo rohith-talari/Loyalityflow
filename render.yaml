@@ -1,0 +1,65 @@
+# Render Blueprint for LoyaltyFlow (Two Separate Websites + Flask API + Postgres + Redis).
+# Fill in every `sync: false` environment variable in the Render dashboard after creating the Blueprint.
+databases:
+  - name: loyaltyflow-db
+    plan: free
+
+services:
+  - type: keyvalue
+    name: loyaltyflow-redis
+    plan: free
+    ipAllowList: []
+
+  - type: web
+    name: loyaltyflow-api
+    runtime: docker
+    rootDir: backend
+    plan: free
+    healthCheckPath: /ready
+    envVars:
+      - { key: APP_ENV, value: production }
+      - { key: SECRET_KEY, generateValue: true }
+      - { key: JWT_SECRET_KEY, generateValue: true }
+      - { key: DATABASE_URL, fromDatabase: { name: loyaltyflow-db, property: connectionString } }
+      - { key: REDIS_URL, fromService: { type: keyvalue, name: loyaltyflow-redis, property: connectionString } }
+      - { key: RUN_MIGRATIONS, value: "true" }
+      - { key: RUN_SEED, value: "false" }
+      - { key: COOKIE_SECURE, value: "true" }
+      - { key: TRUST_PROXY_COUNT, value: "1" }
+      - { key: ALLOW_PUBLIC_SALON_SIGNUP, value: "true" }
+      - { key: DEV_LOG_OTP, value: "false" }
+      - { key: SALON_QR_TTL_MINUTES, value: "60" }
+      - { key: PUBLIC_CUSTOMER_BASE_URL, sync: false }
+      - { key: PUBLIC_OWNER_BASE_URL, sync: false }
+      - { key: PUBLIC_FRONTEND_BASE_URL, sync: false }
+      - { key: FRONTEND_ORIGINS, sync: false }
+      - { key: PUBLIC_API_BASE_URL, sync: false }
+      # SMTP settings required for emailed customer one-time verification codes (and optional campaigns).
+      - { key: SMTP_HOST, sync: false }
+      - { key: SMTP_PORT, value: "587" }
+      - { key: SMTP_USE_TLS, value: "true" }
+      - { key: SMTP_USE_SSL, value: "false" }
+      - { key: SMTP_FROM, sync: false }
+      - { key: SMTP_FROM_NAME, value: "LoyaltyFlow" }
+      - { key: SMTP_USER, sync: false }
+      - { key: SMTP_PASSWORD, sync: false }
+      - { key: OPT_OUT_WEBHOOK_SECRET, generateValue: true }
+
+  - type: web
+    name: loyaltyflow-customer
+    runtime: docker
+    rootDir: apps/customer
+    plan: free
+    envVars:
+      - { key: API_PROXY_URL, sync: false }
+      - { key: NEXT_PUBLIC_API_BASE_URL, value: "" }
+
+  - type: web
+    name: loyaltyflow-owner
+    runtime: docker
+    rootDir: apps/owner
+    plan: free
+    envVars:
+      - { key: API_PROXY_URL, sync: false }
+      - { key: NEXT_PUBLIC_API_BASE_URL, value: "" }
+      - { key: NEXT_PUBLIC_CUSTOMER_APP_URL, sync: false }

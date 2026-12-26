@@ -1,0 +1,169 @@
+"""Application configuration with strict production defaults."""
+import hashlib
+import os
+import re
+from urllib.parse import urlparse
+
+
+def _bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _int(name: str, default: int) -> int:
+    raw = os.environ.get(name)
+    return int(raw) if raw not in (None, "") else default
+
+
+def _origins(raw: str) -> list[str]:
+    origins = [x.strip().rstrip("/") for x in raw.split(",") if x.strip()]
+    if "*" in origins:
+        raise ValueError("Wildcard '*' is forbidden in FRONTEND_ORIGINS when credentials are enabled")
+    return origins
+
+
+class Config:
+    ENV = os.environ.get("APP_ENV", os.environ.get("FLASK_ENV", "development")).lower()
+    TESTING = False
+
+    SECRET_KEY = os.environ.get("SECRET_KEY", "dev-only-change-this-secret-minimum-32-chars!!")
+    JWT_SECRET_KEY = os.environ.get("JWT_SECRET_KEY") or hashlib.sha256(
+        f"loyaltyflow-jwt:{SECRET_KEY}".encode("utf-8")
+    ).hexdigest()
+    JWT_ISSUER = os.environ.get("JWT_ISSUER", "loyaltyflow-api")
+    JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "loyaltyflow-staff")
+    JWT_ACCESS_TTL_SECONDS = _int("JWT_ACCESS_TTL_SECONDS", 900)  # 15 minutes
+    JWT_REFRESH_TTL_SECONDS = _int("JWT_REFRESH_TTL_SECONDS", 604800)  # 7 days
+    JWT_ACCESS_COOKIE_NAME = os.environ.get("JWT_ACCESS_COOKIE_NAME", "lf_access")
+    JWT_REFRESH_COOKIE_NAME = os.environ.get("JWT_REFRESH_COOKIE_NAME", "lf_refresh")
+    CSRF_COOKIE_NAME = os.environ.get("CSRF_COOKIE_NAME", "lf_csrf")
+    COOKIE_SECURE = _bool("COOKIE_SECURE", ENV == "production")
+    COOKIE_SAMESITE = os.environ.get("COOKIE_SAMESITE", "Lax")
+    COOKIE_DOMAIN = os.environ.get("COOKIE_DOMAIN") or None
+
+    # Separate customer session cookies & OTP auth (completely isolated from staff/owner cookies)
+    CUSTOMER_JWT_AUDIENCE = os.environ.get("CUSTOMER_JWT_AUDIENCE", "loyaltyflow-customer")
+    CUSTOMER_ACCESS_COOKIE_NAME = os.environ.get("CUSTOMER_ACCESS_COOKIE_NAME", "lfc_access")
+    CUSTOMER_REFRESH_COOKIE_NAME = os.environ.get("CUSTOMER_REFRESH_COOKIE_NAME", "lfc_refresh")
+    CUSTOMER_CSRF_COOKIE_NAME = os.environ.get("CUSTOMER_CSRF_COOKIE_NAME", "lfc_csrf")
+    CUSTOMER_OTP_TTL_SECONDS = _int("CUSTOMER_OTP_TTL_SECONDS", 600)
+    CUSTOMER_OTP_MAX_ATTEMPTS = _int("CUSTOMER_OTP_MAX_ATTEMPTS", 5)
+    CUSTOMER_OTP_RESEND_SECONDS = _int("CUSTOMER_OTP_RESEND_SECONDS", 60)
+    DEV_LOG_OTP = _bool("DEV_LOG_OTP", False)
+
+    # Optional OIDC configuration stub (off by default; self-contained JWT is primary).
+    OIDC_ENABLED = _bool("OIDC_ENABLED", False)
+    OIDC_ISSUER = os.environ.get("OIDC_ISSUER", "")
+    OIDC_CLIENT_ID = os.environ.get("OIDC_CLIENT_ID", "")
+    OIDC_CLIENT_SECRET = os.environ.get("OIDC_CLIENT_SECRET", "")
+    OIDC_REDIRECT_URI = os.environ.get("OIDC_REDIRECT_URI", "")
+    OIDC_JWKS_URL = os.environ.get("OIDC_JWKS_URL", "")
+    OIDC_AUDIENCE = os.environ.get("OIDC_AUDIENCE", "")
+
+    # Public salon self-registration is disabled in production; use platform_admin provisioning.
+    ALLOW_PUBLIC_SALON_SIGNUP = _bool("ALLOW_PUBLIC_SALON_SIGNUP", ENV == "development")
+
+    SQLALCHEMY_DATABASE_URI = re.sub(
+        r"^postgres(ql)?://",
+        "postgresql+psycopg://",
+        os.environ.get("DATABASE_URL", "postgresql+psycopg://loyalty:change-me@localhost:5432/loyaltyflow"),
+    )
+    SQLALCHEMY_TRACK_MODIFICATIONS = False
+    SQLALCHEMY_ENGINE_OPTIONS = (
+        {"pool_pre_ping": True, "pool_recycle": 300}
+        if not SQLALCHEMY_DATABASE_URI.startswith("sqlite")
+        else {}
+    )
+
+    REDIS_URL = os.environ.get("REDIS_URL", "redis://localhost:6379/0")
+    CELERY_BROKER_URL = os.environ.get("CELERY_BROKER_URL", REDIS_URL)
+    CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", REDIS_URL)
+    CELERY_BEAT_SCHEDULE_FILENAME = os.environ.get("CELERY_BEAT_SCHEDULE_FILENAME", "/tmp/celerybeat-schedule")
+
+    PUBLIC_FRONTEND_BASE_URL = os.environ.get("PUBLIC_FRONTEND_BASE_URL", "").rstrip("/")
+    PUBLIC_CUSTOMER_BASE_URL = (
+        os.environ.get("PUBLIC_CUSTOMER_BASE_URL") or PUBLIC_FRONTEND_BASE_URL
+    ).rstrip("/")
+    PUBLIC_OWNER_BASE_URL = (
+        os.environ.get("PUBLIC_OWNER_BASE_URL") or PUBLIC_FRONTEND_BASE_URL
+    ).rstrip("/")
+    PUBLIC_API_BASE_URL = os.environ.get("PUBLIC_API_BASE_URL", "").rstrip("/")
+    FRONTEND_ORIGINS = _origins(os.environ.get("FRONTEND_ORIGINS", "http://localhost:3000"))
+
+    PENDING_SESSION_SECONDS = _int("PENDING_SESSION_SECONDS", 60)
+    SALON_QR_TTL_MINUTES = _int(
+        "SALON_QR_TTL_MINUTES",
+        _int("DAILY_QR_ROTATION_MINUTES", 60),
+    )
+    DAILY_QR_ROTATION_MINUTES = SALON_QR_TTL_MINUTES
+    VISIT_COOLDOWN_HOURS = _int("VISIT_COOLDOWN_HOURS", 20)
+    DEFAULT_STAMPS_REQUIRED = _int("DEFAULT_STAMPS_REQUIRED", 8)
+    DEFAULT_REWARD_VALIDITY_DAYS = _int("DEFAULT_REWARD_VALIDITY_DAYS", 30)
+    DEFAULT_REFERRAL_BONUS_STAMPS = _int("DEFAULT_REFERRAL_BONUS_STAMPS", 1)
+    WINBACK_DAYS = _int("WINBACK_DAYS", 45)
+    IDEMPOTENCY_TTL_HOURS = _int("IDEMPOTENCY_TTL_HOURS", 24)
+    DAILY_QR_CACHE_TTL_SECONDS = _int(
+        "DAILY_QR_CACHE_TTL_SECONDS",
+        max(SALON_QR_TTL_MINUTES * 60 * 2, 3600),
+    )
+
+    # SMTP mailer
+    SMTP_HOST = os.environ.get("SMTP_HOST", "")
+    SMTP_PORT = _int("SMTP_PORT", 587)
+    SMTP_USE_TLS = _bool("SMTP_USE_TLS", True)
+    SMTP_USE_SSL = _bool("SMTP_USE_SSL", False)
+    SMTP_FROM = os.environ.get("SMTP_FROM", "no-reply@loyaltyflow.local")
+    SMTP_FROM_NAME = os.environ.get("SMTP_FROM_NAME", "LoyaltyFlow")
+    SMTP_USER = os.environ.get("SMTP_USER", "")
+    SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+
+    # Inbound STOP / opt-out webhook HMAC-SHA256 verification secret
+    OPT_OUT_WEBHOOK_SECRET = os.environ.get("OPT_OUT_WEBHOOK_SECRET", "")
+
+    # Rate limiting
+    RATE_LIMIT_ENABLED = _bool("RATE_LIMIT_ENABLED", True)
+
+    # Modular wallet pass adapters (disabled by default; opaque member token remains default)
+    WALLET_PASSES_ENABLED = _bool("WALLET_PASSES_ENABLED", False)
+    GOOGLE_WALLET_ENABLED = _bool("GOOGLE_WALLET_ENABLED", False)
+    GOOGLE_WALLET_ISSUER_ID = os.environ.get("GOOGLE_WALLET_ISSUER_ID", "")
+    GOOGLE_WALLET_KEY_FILE = os.environ.get("GOOGLE_WALLET_KEY_FILE", "")
+    GOOGLE_WALLET_KEY_JSON = os.environ.get("GOOGLE_WALLET_KEY_JSON", "")
+    APPLE_WALLET_ENABLED = _bool("APPLE_WALLET_ENABLED", False)
+    APPLE_WALLET_PASS_TYPE_ID = os.environ.get("APPLE_WALLET_PASS_TYPE_ID", "")
+    APPLE_WALLET_TEAM_ID = os.environ.get("APPLE_WALLET_TEAM_ID", "")
+    APPLE_WALLET_CERT_FILE = os.environ.get("APPLE_WALLET_CERT_FILE", "")
+    APPLE_WALLET_KEY_FILE = os.environ.get("APPLE_WALLET_KEY_FILE", "")
+    APPLE_WALLET_KEY_PASSWORD = os.environ.get("APPLE_WALLET_KEY_PASSWORD", "")
+    APPLE_WALLET_WWDR_CERT_FILE = os.environ.get("APPLE_WALLET_WWDR_CERT_FILE", "")
+    APPLE_WALLET_ORG_NAME = os.environ.get("APPLE_WALLET_ORG_NAME", "LoyaltyFlow")
+
+    # Logging & reverse proxy
+    LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
+    TRUST_PROXY_COUNT = _int("TRUST_PROXY_COUNT", 0)
+    MAX_CONTENT_LENGTH = 1 * 1024 * 1024  # 1 MiB request body cap
+
+    @classmethod
+    def validate_for_runtime(cls, app_config) -> None:
+        env = app_config.get("ENV", "development")
+        secret = str(app_config.get("SECRET_KEY", ""))
+        jwt_secret = str(app_config.get("JWT_SECRET_KEY", ""))
+        if env == "production":
+            weak_prefixes = ("dev-only", "replace-with", "change-me")
+            if len(secret) < 32 or secret.startswith(weak_prefixes):
+                raise RuntimeError("SECRET_KEY must be set to at least 32 random characters in production")
+            if len(jwt_secret) < 32 or jwt_secret.startswith(weak_prefixes):
+                raise RuntimeError("JWT_SECRET_KEY must be set to at least 32 random characters in production")
+            if not app_config.get("COOKIE_SECURE", True):
+                raise RuntimeError("COOKIE_SECURE must be true in production")
+            for origin in app_config.get("FRONTEND_ORIGINS", []):
+                if not origin.startswith("https://"):
+                    raise RuntimeError(f"Production FRONTEND_ORIGINS must use https:// (got {origin})")
+            cust_url = str(app_config.get("PUBLIC_CUSTOMER_BASE_URL") or "").strip().rstrip("/")
+            if not cust_url or not cust_url.startswith("https://"):
+                raise RuntimeError("PUBLIC_CUSTOMER_BASE_URL must be set to an https:// URL in production")
+            cust_host = (urlparse(cust_url).hostname or "").lower()
+            if cust_host in {"localhost", "127.0.0.1", "::1"}:
+                raise RuntimeError("PUBLIC_CUSTOMER_BASE_URL must not point to localhost in production")

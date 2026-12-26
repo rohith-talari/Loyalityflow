@@ -1,0 +1,96 @@
+"use client";
+import { useEffect, useState } from "react";
+import { ApiError, customerFetch } from "../../lib/api";
+import { BadgeItem, CustomerShell, LoadingPanel, formatLocalDateTime } from "../../lib/ui";
+
+type BadgeShelf = {
+  badges: BadgeItem[];
+  lifetime_stamps: number;
+  next_badge: string | null;
+  next_badge_threshold: number | null;
+  stamps_to_next_badge: number;
+  progress_pct: number;
+};
+
+export default function BadgesPage() {
+  const [data, setData] = useState<BadgeShelf | null>(null);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    customerFetch<BadgeShelf>("/api/customer/badges")
+      .then(setData)
+      .catch((e) => {
+        if (e instanceof ApiError && e.status === 401) {
+          window.location.href = "/login";
+          return;
+        }
+        setError((e as Error).message);
+      });
+  }, []);
+
+  return (
+    <CustomerShell title="BADGES">
+      <p className="eyebrow">Lifetime Milestones</p>
+      <h1 className="title">
+        Your badge <em>shelf.</em>
+      </h1>
+      <p className="subtitle">Redeeming rewards never removes an earned badge.</p>
+
+      {!data && !error && <LoadingPanel text="Loading your badges…" />}
+      {error && (
+        <p className="toast error" role="alert">
+          {error}
+        </p>
+      )}
+      {data && (
+        <>
+          <section className="panel">
+            <p className="muted small" style={{ marginTop: 0 }}>
+              {data.next_badge
+                ? `${data.lifetime_stamps} lifetime stamp(s) • ${data.stamps_to_next_badge} more to ${data.next_badge}`
+                : `${data.lifetime_stamps} lifetime stamp(s) • Highest VIP tier unlocked!`}
+            </p>
+            <div
+              className="progress-track"
+              role="progressbar"
+              aria-valuenow={data.progress_pct}
+              aria-valuemin={0}
+              aria-valuemax={100}
+            >
+              <div className="progress-fill" style={{ width: `${data.progress_pct}%` }} />
+            </div>
+          </section>
+
+          <div style={{ display: "grid", gap: 12 }}>
+            {data.badges.map((b) => (
+              <section
+                key={b.badge}
+                className="panel"
+                style={{
+                  margin: 0,
+                  borderColor: b.unlocked ? "var(--accent-amber)" : "var(--border-soft)",
+                  opacity: b.unlocked ? 1 : 0.72,
+                }}
+              >
+                <div className="row between">
+                  <h2 style={{ margin: 0, fontSize: 28 }}>
+                    {b.unlocked ? "★ " : ""}
+                    {b.badge}
+                  </h2>
+                  <span className={b.unlocked ? "pill ok" : "pill"}>
+                    {b.unlocked ? "Unlocked" : `${b.threshold}+ stamps`}
+                  </span>
+                </div>
+                <p className="muted small" style={{ margin: "6px 0 0" }}>
+                  {b.unlocked
+                    ? `Earned ${formatLocalDateTime(b.unlocked_at)}`
+                    : `Unlocks permanently at ${b.threshold} lifetime stamps.`}
+                </p>
+              </section>
+            ))}
+          </div>
+        </>
+      )}
+    </CustomerShell>
+  );
+}

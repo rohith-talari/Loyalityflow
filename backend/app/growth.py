@@ -1,0 +1,1154 @@
+"""Onboarding, digital member card (JSON QR + badge), staff scan, rewards, reissue, consent & opt-out."""
+import uuid
+from datetime import date, timedelta
+from flask import Blueprint, Response, current_app, jsonify, request
+from sqlalchemy import String, cast, func, or_, select
+from sqlalchemy.exc import IntegrityError
+from .audit import record_audit
+from .extensions import db
+from .idempotency import InvalidIdempotencyKeyError, read_idempotency_key
+from .loyalty_service import (
+    LoyaltyError,
+    redeem_reward_atomic,
+    reissue_card_atomic,
+    void_or_reverse_reward_atomic,
+)
+from .member_qr import (
+    build_member_qr_payload,
+    compute_loyalty_badge,
+    generate_member_code,
+    parse_member_qr_input,
+    serialize_badge_shelf,
+)
+from .models import (
+    ConsentRecord,
+    Customer,
+    CustomerBadge,
+    CustomerProfile,
+    LoyaltyProgram,
+    Message,
+    ReferralAward,
+    Reward,
+    Salon,
+    StampLedger,
+    Visit,
+    utcnow,
+)
+from .qr_service import ensure_daily_qr, qr_png_data_uri
+from .rate_limit import client_ip, rate_limit
+from .routes import auth_guard, error, get_salon
+from .security import (
+    hash_ip,
+    new_referral_code,
+    new_token,
+    token_hash,
+    verify_unsubscribe_token,
+    verify_webhook_signature,
+)
+from .wallet import WalletConfigurationError, build_apple_pkpass, get_wallet_links
+
+growth = Blueprint("growth", __name__, cli_group=None)
+
+OPT_OUT_KEYWORDS = frozenset({"STOP", "UNSUBSCRIBE", "CANCEL", "END", "QUIT", "STOPALL"})
+
+
+def _body() -> dict:
+    return request.get_json(silent=True) or {}
+
+
+def _base_url() -> str:
+    return str(
+        current_app.config.get("PUBLIC_CUSTOMER_BASE_URL")
+        or current_app.config.get("PUBLIC_FRONTEND_BASE_URL")
+        or ""
+    ).strip().rstrip("/")
+
+
+def _program_for(salon_id) -> LoyaltyProgram | None:
+    return LoyaltyProgram.query.filter_by(salon_id=salon_id, is_active=True).first()
+
+
+def _suppress_queued_messages(customer_id, reason: str, now) -> int:
+    return Message.query.filter(
+        Message.customer_id == customer_id,
+        Message.status == "queued",
+        Message.sent_at.is_(None),
+    ).update(
+        {"status": "suppressed", "suppressed_at": now, "suppression_reason": reason[:120]},
+        synchronize_session=False,
+    )
+
+
+def _apply_opt_out(profile: CustomerProfile, *, source: str, reason: str, actor_staff=None, note: str | None = None) -> int:
+    now = utcnow()
+    profile.marketing_ok = False
+    profile.opted_out_at = now
+    profile.opt_out_reason = reason[:160]
+    suppressed = _suppress_queued_messages(profile.customer_id, reason, now)
+    db.session.add(
+        ConsentRecord(
+            salon_id=profile.salon_id,
+            customer_id=profile.customer_id,
+            channel="email",
+            purpose="marketing",
+            action="opt_out",
+            source=source,
+            policy_version=profile.privacy_version,
+            note=note or reason,
+            ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
+            user_agent=(request.headers.get("User-Agent") or "")[:255] or None,
+            created_at=now,
+        )
+    )
+    record_audit(
+        "customer.opted_out",
+        salon_id=profile.salon_id,
+        actor_staff_id=actor_staff.id if actor_staff else None,
+        actor_type="staff" if actor_staff else ("webhook" if source == "webhook_stop" else "customer"),
+        entity_type="customer",
+        entity_id=profile.customer_id,
+        metadata={"source": source, "reason": reason, "suppressed_messages": suppressed},
+    )
+    return suppressed
+
+
+def _lookup_customer_by_token(raw_token: str) -> Customer | None:
+    parsed = parse_member_qr_input(raw_token)
+    if not parsed.token:
+        return None
+    customer = Customer.query.filter_by(member_token_hash=token_hash(parsed.token), is_active=True).first()
+    if not customer:
+        return None
+    if parsed.salon_id and parsed.salon_id != str(customer.salon_id):
+        return None
+    if parsed.customer_id and parsed.customer_id != str(customer.id):
+        return None
+    if parsed.member_code and parsed.member_code != customer.member_code:
+        return None
+    return customer
+
+
+def _unique_member_code(salon_name: str) -> str:
+    code = generate_member_code(salon_name)
+    while Customer.query.filter_by(member_code=code).first():
+        code = generate_member_code(salon_name)
+    return code
+
+
+@growth.post("/api/salons/<salon_id>/join")
+@rate_limit(20, 300, prefix="join")
+def join(salon_id):
+    salon = get_salon(salon_id)
+    if not salon:
+        return error("Salon not found", 404)
+    data = _body()
+    name = str(data.get("name", "")).strip()
+    email = str(data.get("email", "")).strip().lower()
+    phone = str(data.get("phone", "") or "").strip()[:32] or None
+    if not name or "@" not in email or "." not in email.split("@")[-1] or len(name) > 160 or len(email) > 255:
+        return error("Enter your name and a valid email address")
+    if data.get("terms_accepted", True) is not True:
+        return error("Please accept the loyalty program terms to continue")
+
+    birthday = None
+    if data.get("birthday"):
+        try:
+            birthday = date.fromisoformat(str(data["birthday"]))
+        except (ValueError, TypeError):
+            return error("Birthday is not a valid date (YYYY-MM-DD)")
+
+    if CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first():
+        return error("This email already has a card at this salon. Ask staff to reissue it if lost.", 409)
+
+    ref_code_input = str(data.get("ref") or "").strip().upper()
+    referrer = None
+    if ref_code_input:
+        candidate = CustomerProfile.query.filter_by(salon_id=salon.id, referral_code=ref_code_input).first()
+        if candidate and candidate.email != email:
+            referrer = candidate
+
+    now = utcnow()
+    marketing_ok = data.get("marketing_ok") is True
+    token = new_token(32)
+    member_code = _unique_member_code(salon.name)
+    customer = Customer(
+        salon_id=salon.id,
+        member_code=member_code,
+        display_name=name,
+        member_token_hash=token_hash(token),
+        stamps_balance=0,
+        lifetime_stamps=0,
+        loyalty_badge="Bronze",
+    )
+    db.session.add(customer)
+    db.session.flush()
+
+    ref_code = new_referral_code(8)
+    while CustomerProfile.query.filter_by(referral_code=ref_code).first():
+        ref_code = new_referral_code(8)
+
+    db.session.add(
+        CustomerProfile(
+            customer_id=customer.id,
+            salon_id=salon.id,
+            email=email,
+            phone=phone,
+            birthday=birthday,
+            marketing_ok=marketing_ok,
+            opted_out_at=None,
+            terms_accepted_at=now,
+            privacy_version=salon.privacy_policy_version,
+            referral_code=ref_code,
+            referred_by=referrer.customer_id if referrer else None,
+        )
+    )
+    ip_hashed = hash_ip(client_ip(), current_app.config["SECRET_KEY"])
+    ua = (request.headers.get("User-Agent") or "")[:255] or None
+    db.session.add(
+        CustomerBadge(
+            customer_id=customer.id,
+            salon_id=salon.id,
+            badge="Bronze",
+            unlocked_at=now,
+        )
+    )
+    db.session.add(
+        ConsentRecord(
+            salon_id=salon.id,
+            customer_id=customer.id,
+            channel="terms",
+            purpose="loyalty_terms",
+            action="accepted",
+            source="join_form",
+            policy_version=salon.privacy_policy_version,
+            ip_hash=ip_hashed,
+            user_agent=ua,
+            created_at=now,
+        )
+    )
+    db.session.add(
+        ConsentRecord(
+            salon_id=salon.id,
+            customer_id=customer.id,
+            channel="email",
+            purpose="marketing",
+            action="opt_in" if marketing_ok else "opt_out",
+            source="join_form",
+            policy_version=salon.privacy_policy_version,
+            note="Joined with email preference",
+            ip_hash=ip_hashed,
+            user_agent=ua,
+            created_at=now,
+        )
+    )
+    record_audit(
+        "customer.joined",
+        salon_id=salon.id,
+        actor_type="customer",
+        entity_type="customer",
+        entity_id=customer.id,
+        metadata={
+            "member_code": customer.member_code,
+            "loyalty_badge": customer.loyalty_badge,
+            "marketing_ok": marketing_ok,
+            "referred": bool(referrer),
+        },
+    )
+    try:
+        db.session.commit()
+    except IntegrityError:
+        db.session.rollback()
+        return error("This email already has a card at this salon.", 409)
+    return (
+        jsonify(
+            {
+                "customer_id": str(customer.id),
+                "member_code": customer.member_code,
+                "loyalty_badge": customer.loyalty_badge,
+                "token": token,
+                "card_url": f"{_base_url()}/card#{token}",
+                "referral_code": ref_code,
+            }
+        ),
+        201,
+    )
+
+
+@growth.post("/api/card")
+def card():
+    raw_input = str(_body().get("token", "")).strip()
+    parsed = parse_member_qr_input(raw_input)
+    raw_token = parsed.token or ""
+    customer = _lookup_customer_by_token(raw_input)
+    if not customer:
+        return error("Card not found or has been reissued", 404)
+    salon = db.session.get(Salon, customer.salon_id)
+    program = _program_for(customer.salon_id)
+    profile = db.session.get(CustomerProfile, customer.id)
+    now = utcnow()
+
+    active_rewards = (
+        Reward.query.filter(
+            Reward.customer_id == customer.id,
+            Reward.status == "available",
+            Reward.expires_at > now,
+        )
+        .order_by(Reward.expires_at.asc())
+        .all()
+    )
+    last_stamped_visit = (
+        Visit.query.filter(Visit.customer_id == customer.id, Visit.status == "stamped")
+        .order_by(Visit.stamped_at.desc())
+        .first()
+    )
+    latest_visit = (
+        Visit.query.filter(Visit.customer_id == customer.id)
+        .order_by(Visit.stamped_at.desc())
+        .first()
+    )
+    next_eligible_at = None
+    if last_stamped_visit and last_stamped_visit.stamped_at and salon.cooldown_hours > 0:
+        candidate = last_stamped_visit.stamped_at + timedelta(hours=salon.cooldown_hours)
+        if candidate > now:
+            next_eligible_at = candidate.isoformat()
+
+    history_rows = (
+        StampLedger.query.filter_by(customer_id=customer.id)
+        .order_by(StampLedger.created_at.desc())
+        .limit(25)
+        .all()
+    )
+    referral_count = ReferralAward.query.filter_by(referrer_customer_id=customer.id).count()
+    wallet = get_wallet_links(salon, customer, program, raw_token)
+    earned_badges = (
+        CustomerBadge.query.filter_by(customer_id=customer.id)
+        .order_by(CustomerBadge.unlocked_at.asc())
+        .all()
+    )
+    badge_shelf = serialize_badge_shelf(earned_rows=earned_badges, lifetime_stamps=customer.lifetime_stamps)
+    badge_info = compute_loyalty_badge(
+        lifetime_stamps=customer.lifetime_stamps,
+        stamps_balance=customer.stamps_balance,
+        stamps_required=program.stamps_required,
+        available_rewards_count=len(active_rewards),
+    )
+    qr_payload = build_member_qr_payload(
+        salon_id=salon.id,
+        customer_id=customer.id,
+        member_code=customer.member_code,
+        token=raw_token,
+    )
+
+    return jsonify(
+        {
+            "customer_id": str(customer.id),
+            "member_code": customer.member_code,
+            "salon_id": str(salon.id),
+            "salon": salon.name,
+            "timezone": salon.timezone,
+            "name": customer.display_name,
+            "stamps": customer.stamps_balance,
+            "lifetime_stamps": customer.lifetime_stamps,
+            "required": program.stamps_required,
+            "reward": program.reward_name,
+            "reward_validity_days": program.reward_validity_days,
+            "referral_bonus_stamps": program.referral_bonus_stamps,
+            "loyalty_badge": badge_info["tier"],
+            "loyalty_badge_tier": badge_info["tier"],
+            "badge_display": badge_info["display"],
+            "reward_ready": badge_info["reward_ready"],
+            "next_badge": badge_info["next_badge"],
+            "stamps_to_next_badge": badge_info["stamps_to_next_badge"],
+            "badge_progress_pct": badge_shelf["progress_pct"],
+            "badges": badge_shelf["badges"],
+            "latest_visit_status": latest_visit.status if latest_visit else None,
+            "cooldown_hours": salon.cooldown_hours,
+            "next_eligible_at": next_eligible_at,
+            "token_version": customer.token_version,
+            "qr_payload": qr_payload,
+            "qr": qr_png_data_uri(qr_payload),
+            "rewards": [
+                {
+                    "id": str(r.id),
+                    "reward_name": r.reward_name,
+                    "redemption_code": r.redemption_code,
+                    "qr": qr_png_data_uri(r.redemption_code),
+                    "expires_at": r.expires_at.isoformat(),
+                    "source_type": r.source_type,
+                }
+                for r in active_rewards
+            ],
+            "history": [
+                {
+                    "id": str(h.id),
+                    "entry_type": h.entry_type,
+                    "delta": h.delta,
+                    "balance_after": h.balance_after,
+                    "created_at": h.created_at.isoformat(),
+                }
+                for h in history_rows
+            ],
+            "referral_code": profile.referral_code if profile else None,
+            "referral_url": f"{_base_url()}/join?salon={salon.id}&ref={profile.referral_code}" if profile else None,
+            "referral_count": referral_count,
+            "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
+            "opted_out_at": profile.opted_out_at.isoformat() if (profile and profile.opted_out_at) else None,
+            "google_wallet_url": wallet["google_wallet_url"],
+            "apple_wallet_url": wallet["apple_wallet_url"],
+            "wallet": wallet,
+        }
+    )
+
+
+@growth.post("/api/card/preferences")
+@rate_limit(20, 300, prefix="card_prefs")
+def card_preferences():
+    data = _body()
+    customer = _lookup_customer_by_token(data.get("token", ""))
+    if not customer:
+        return error("Card not found or has been reissued", 404)
+    profile = db.session.get(CustomerProfile, customer.id)
+    if not profile:
+        return error("Customer profile not found", 404)
+    if "marketing_ok" not in data or type(data["marketing_ok"]) is not bool:
+        return error("marketing_ok boolean is required")
+
+    if data["marketing_ok"]:
+        now = utcnow()
+        profile.marketing_ok = True
+        profile.opted_out_at = None
+        profile.opt_out_reason = None
+        db.session.add(
+            ConsentRecord(
+                salon_id=profile.salon_id,
+                customer_id=customer.id,
+                channel="email",
+                purpose="marketing",
+                action="opt_in",
+                source="card_self_service",
+                policy_version=profile.privacy_version,
+                ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
+                user_agent=(request.headers.get("User-Agent") or "")[:255] or None,
+                created_at=now,
+            )
+        )
+        record_audit(
+            "customer.opted_in",
+            salon_id=profile.salon_id,
+            actor_type="customer",
+            entity_type="customer",
+            entity_id=customer.id,
+            metadata={"source": "card_self_service", "member_code": customer.member_code},
+        )
+        suppressed = 0
+    else:
+        suppressed = _apply_opt_out(profile, source="card_self_service", reason="customer_self_opt_out")
+
+    db.session.commit()
+    return jsonify(
+        {
+            "marketing_ok": profile.marketing_ok,
+            "opted_out_at": profile.opted_out_at.isoformat() if profile.opted_out_at else None,
+            "suppressed_messages": suppressed,
+        }
+    )
+
+
+@growth.post("/api/card/reissue")
+@rate_limit(10, 300, prefix="card_reissue")
+def card_reissue_self():
+    data = _body()
+    customer = _lookup_customer_by_token(data.get("token", ""))
+    if not customer:
+        return error("Card not found or already revoked", 404)
+    reason = str(data.get("reason", "customer_requested_reissue")).strip()[:160]
+    try:
+        idem_key = read_idempotency_key()
+    except InvalidIdempotencyKeyError as exc:
+        return error(str(exc), 400, "invalid_idempotency_key")
+    try:
+        body, status = reissue_card_atomic(
+            customer_id=customer.id,
+            salon_id=customer.salon_id,
+            reason=reason,
+            actor_type="customer",
+            idempotency_key=idem_key,
+        )
+        body["card_url"] = f"{_base_url()}/card#{body['token']}"
+        return jsonify(body), status
+    except LoyaltyError as exc:
+        return error(exc.message, exc.status, exc.code)
+
+
+@growth.post("/api/card/apple-pass")
+def card_apple_pass():
+    raw_input = str(_body().get("token", "")).strip()
+    parsed = parse_member_qr_input(raw_input)
+    customer = _lookup_customer_by_token(raw_input)
+    if not customer or not parsed.token:
+        return error("Card not found", 404)
+    salon = db.session.get(Salon, customer.salon_id)
+    program = _program_for(customer.salon_id)
+    try:
+        pkpass = build_apple_pkpass(salon, customer, program, parsed.token)
+    except WalletConfigurationError as exc:
+        return error(str(exc), 503, "wallet_not_configured")
+    if not pkpass:
+        return error("Apple Wallet passes are disabled on this server", 404, "wallet_disabled")
+    return Response(
+        pkpass,
+        mimetype="application/vnd.apple.pkpass",
+        headers={"Content-Disposition": 'attachment; filename="loyaltyflow.pkpass"'},
+    )
+
+
+@growth.post("/api/salons/<salon_id>/rewards/<uuid:reward_id>/redeem")
+def redeem(salon_id, reward_id):
+    staff, err = auth_guard(salon_id)
+    if err:
+        return err
+    try:
+        idem_key = read_idempotency_key()
+    except InvalidIdempotencyKeyError as exc:
+        return error(str(exc), 400, "invalid_idempotency_key")
+    try:
+        body, status = redeem_reward_atomic(
+            salon_id=uuid.UUID(str(salon_id)),
+            staff=staff,
+            reward_id=reward_id,
+            idempotency_key=idem_key,
+        )
+        return jsonify(body), status
+    except LoyaltyError as exc:
+        return error(exc.message, exc.status, exc.code)
+
+
+@growth.post("/api/salons/<salon_id>/rewards/redeem-by-code")
+def redeem_by_code(salon_id):
+    staff, err = auth_guard(salon_id)
+    if err:
+        return err
+    code = str(_body().get("redemption_code", "")).strip().upper()
+    if not code:
+        return error("redemption_code is required")
+    try:
+        idem_key = read_idempotency_key()
+    except InvalidIdempotencyKeyError as exc:
+        return error(str(exc), 400, "invalid_idempotency_key")
+    try:
+        body, status = redeem_reward_atomic(
+            salon_id=uuid.UUID(str(salon_id)),
+            staff=staff,
+            redemption_code=code,
+            idempotency_key=idem_key,
+        )
+        return jsonify(body), status
+    except LoyaltyError as exc:
+        return error(exc.message, exc.status, exc.code)
+
+
+@growth.post("/api/salons/<salon_id>/rewards/<uuid:reward_id>/void")
+def void_reward(salon_id, reward_id):
+    staff, err = auth_guard(salon_id)
+    if err:
+        return err
+    data = _body()
+    reason = str(data.get("reason", "")).strip()
+    restore = data.get("restore") is True
+    try:
+        idem_key = read_idempotency_key()
+    except InvalidIdempotencyKeyError as exc:
+        return error(str(exc), 400, "invalid_idempotency_key")
+    try:
+        body, status = void_or_reverse_reward_atomic(
+            salon_id=uuid.UUID(str(salon_id)),
+            staff=staff,
+            reward_id=reward_id,
+            reason=reason,
+            restore=restore,
+            idempotency_key=idem_key,
+        )
+        return jsonify(body), status
+    except LoyaltyError as exc:
+        return error(exc.message, exc.status, exc.code)
+
+
+@growth.get("/api/salons/<salon_id>/customers")
+def list_customers(salon_id):
+    _, err = auth_guard(salon_id)
+    if err:
+        return err
+    sid = uuid.UUID(str(salon_id))
+    now = utcnow()
+    program = _program_for(sid)
+    stamps_req = program.stamps_required if program else 8
+    q_text = request.args.get("q", "").strip().lower()
+    query = (
+        db.session.query(Customer, CustomerProfile)
+        .outerjoin(CustomerProfile, CustomerProfile.customer_id == Customer.id)
+        .filter(Customer.salon_id == sid)
+    )
+    if q_text:
+        pattern = f"%{q_text}%"
+        query = query.filter(
+            or_(
+                func.lower(Customer.display_name).like(pattern),
+                func.lower(Customer.member_code).like(pattern),
+                func.lower(cast(Customer.id, String)).like(pattern),
+                func.lower(CustomerProfile.email).like(pattern),
+                CustomerProfile.phone.like(pattern),
+            )
+        )
+    rows = query.order_by(Customer.created_at.desc()).limit(50).all()
+    cids = [c.id for c, _ in rows]
+    avail_map: dict = {}
+    latest_visit_map: dict = {}
+    if cids:
+        avail_rows = db.session.execute(
+            select(Reward.customer_id, func.count(Reward.id))
+            .where(Reward.customer_id.in_(cids), Reward.status == "available", Reward.expires_at > now)
+            .group_by(Reward.customer_id)
+        ).all()
+        avail_map = {cid: int(cnt) for cid, cnt in avail_rows}
+
+        for v in (
+            Visit.query.filter(Visit.customer_id.in_(cids), Visit.salon_id == sid)
+            .order_by(Visit.stamped_at.desc())
+            .all()
+        ):
+            if v.customer_id not in latest_visit_map:
+                latest_visit_map[v.customer_id] = (v.status, v.stamped_at.isoformat())
+
+    items = []
+    for c, p in rows:
+        avail = avail_map.get(c.id, 0)
+        badge_info = compute_loyalty_badge(
+            lifetime_stamps=c.lifetime_stamps,
+            stamps_balance=c.stamps_balance,
+            stamps_required=stamps_req,
+            available_rewards_count=avail,
+        )
+        lv = latest_visit_map.get(c.id)
+        items.append(
+            {
+                "id": str(c.id),
+                "member_code": c.member_code,
+                "name": c.display_name,
+                "email": p.email if p else None,
+                "phone": p.phone if p else None,
+                "stamps": c.stamps_balance,
+                "stamps_required": stamps_req,
+                "lifetime_stamps": c.lifetime_stamps,
+                "loyalty_badge": badge_info["tier"],
+                "badge_display": badge_info["display"],
+                "reward_ready": badge_info["reward_ready"],
+                "available_rewards": avail,
+                "latest_visit_status": lv[0] if lv else "new",
+                "latest_visit_at": lv[1] if lv else None,
+                "token_version": c.token_version,
+                "marketing_ok": bool(p.marketing_ok and p.opted_out_at is None) if p else False,
+                "opted_out_at": p.opted_out_at.isoformat() if (p and p.opted_out_at) else None,
+                "created_at": c.created_at.isoformat(),
+            }
+        )
+    return jsonify({"items": items})
+
+
+@growth.post("/api/salons/<salon_id>/customers/<uuid:customer_id>/reissue")
+def reissue_customer_card(salon_id, customer_id):
+    staff, err = auth_guard(salon_id)
+    if err:
+        return err
+    reason = str(_body().get("reason", "staff_reissue")).strip()[:160]
+    try:
+        idem_key = read_idempotency_key()
+    except InvalidIdempotencyKeyError as exc:
+        return error(str(exc), 400, "invalid_idempotency_key")
+    try:
+        body, status = reissue_card_atomic(
+            customer_id=customer_id,
+            salon_id=uuid.UUID(str(salon_id)),
+            reason=reason,
+            actor_staff=staff,
+            actor_type="staff",
+            idempotency_key=idem_key,
+        )
+        body["card_url"] = f"{_base_url()}/card#{body['token']}"
+        return jsonify(body), status
+    except LoyaltyError as exc:
+        return error(exc.message, exc.status, exc.code)
+
+
+@growth.post("/api/salons/<salon_id>/customers/<uuid:customer_id>/opt-out")
+def manual_opt_out(salon_id, customer_id):
+    staff, err = auth_guard(salon_id)
+    if err:
+        return err
+    sid = uuid.UUID(str(salon_id))
+    profile = CustomerProfile.query.filter_by(customer_id=customer_id, salon_id=sid).first()
+    if not profile:
+        return error("Customer not found", 404)
+    reason = str(_body().get("reason", "manual_stop_request")).strip()[:160] or "manual_stop_request"
+    suppressed = _apply_opt_out(profile, source="staff_dashboard", reason=reason, actor_staff=staff)
+    db.session.commit()
+    return jsonify({"status": "opted_out", "suppressed_messages": suppressed})
+
+
+@growth.get("/api/salons/<salon_id>/overview")
+def overview(salon_id):
+    staff, err = auth_guard(salon_id)
+    if err:
+        return err
+    sid = uuid.UUID(str(salon_id))
+    salon = db.session.get(Salon, sid)
+    program = _program_for(sid)
+    now = utcnow()
+    month = now - timedelta(days=30)
+    visits = Visit.query.filter(Visit.salon_id == sid, Visit.status == "stamped", Visit.stamped_at >= month)
+    repeat = visits.with_entities(Visit.customer_id).group_by(Visit.customer_id).having(func.count() > 1).count()
+
+    available_rewards = (
+        db.session.query(Reward, Customer)
+        .join(Customer, Customer.id == Reward.customer_id)
+        .filter(Reward.salon_id == sid, Reward.status == "available", Reward.expires_at > now)
+        .order_by(Reward.expires_at.asc())
+        .limit(50)
+        .all()
+    )
+    recent_redeemed = (
+        db.session.query(Reward, Customer)
+        .join(Customer, Customer.id == Reward.customer_id)
+        .filter(Reward.salon_id == sid, Reward.status == "redeemed")
+        .order_by(Reward.redeemed_at.desc())
+        .limit(20)
+        .all()
+    )
+    boss = staff.role in ("owner", "manager", "platform_admin")
+    messages = (
+        Message.query.filter_by(salon_id=sid).order_by(Message.created_at.desc()).limit(20).all() if boss else []
+    )
+    return jsonify(
+        {
+            "salon": {
+                "id": str(salon.id),
+                "name": salon.name,
+                "timezone": salon.timezone,
+                "cooldown_hours": salon.cooldown_hours,
+                "geofence_radius_meters": salon.geofence_radius_meters,
+                "location_configured": salon.latitude is not None and salon.longitude is not None,
+                "stamps_required": program.stamps_required if program else 8,
+                "reward_name": program.reward_name if program else "Free service",
+            },
+            "members": Customer.query.filter_by(salon_id=sid).count() if boss else None,
+            "visits": visits.count() if boss else None,
+            "repeat": repeat if boss else None,
+            "rewards": [
+                {
+                    "id": str(r.id),
+                    "customer_id": str(c.id),
+                    "member_code": c.member_code,
+                    "loyalty_badge": c.loyalty_badge,
+                    "name": c.display_name,
+                    "reward": r.reward_name,
+                    "redemption_code": r.redemption_code,
+                    "expires_at": r.expires_at.isoformat(),
+                }
+                for r, c in available_rewards
+            ],
+            "recent_redeemed": [
+                {
+                    "id": str(r.id),
+                    "customer_id": str(c.id),
+                    "member_code": c.member_code,
+                    "loyalty_badge": c.loyalty_badge,
+                    "name": c.display_name,
+                    "reward": r.reward_name,
+                    "redemption_code": r.redemption_code,
+                    "redeemed_at": r.redeemed_at.isoformat() if r.redeemed_at else None,
+                    "expires_at": r.expires_at.isoformat(),
+                }
+                for r, c in recent_redeemed
+            ],
+            "messages": [
+                {
+                    "id": str(m.id),
+                    "kind": m.kind,
+                    "status": m.status,
+                    "text": m.text,
+                    "sent": bool(m.sent_at),
+                    "suppressed": m.status == "suppressed",
+                }
+                for m in messages
+            ],
+        }
+    )
+
+
+@growth.route("/api/unsubscribe", methods=["GET", "POST"])
+def unsubscribe():
+    token = request.args.get("token", "") or str(_body().get("token", "")).strip()
+    data = verify_unsubscribe_token(current_app.config["SECRET_KEY"], token)
+    if not data:
+        return error("Invalid or expired unsubscribe link", 400)
+    try:
+        customer_id = uuid.UUID(data["cid"])
+        salon_id = uuid.UUID(data["sid"])
+    except ValueError:
+        return error("Invalid unsubscribe token payload", 400)
+
+    profile = CustomerProfile.query.filter_by(customer_id=customer_id, salon_id=salon_id).first()
+    if not profile:
+        return error("Subscription record not found", 404)
+    suppressed = _apply_opt_out(profile, source="unsubscribe_link", reason="email_unsubscribe_link")
+    db.session.commit()
+    if request.method == "GET":
+        return Response(
+            "<html><body style='font-family:system-ui;background:#1b1410;color:#f4ede2;padding:48px;text-align:center'>"
+            "<h1>You are unsubscribed</h1><p>You will no longer receive promotional emails from this salon.</p>"
+            "</body></html>",
+            mimetype="text/html",
+        )
+    return jsonify({"status": "unsubscribed", "suppressed_messages": suppressed})
+
+
+@growth.post("/api/webhooks/opt-out")
+def opt_out_webhook():
+    """HMAC-SHA256 verified inbound STOP / UNSUBSCRIBE webhook (supports email or phone)."""
+    secret = current_app.config.get("OPT_OUT_WEBHOOK_SECRET", "")
+    if not secret:
+        return error("Opt-out webhook secret is not configured", 503, "webhook_unconfigured")
+    raw_body = request.get_data(cache=True)
+    sig_header = request.headers.get("X-LoyaltyFlow-Signature") or request.headers.get("X-Signature-256")
+    if not verify_webhook_signature(secret, raw_body, sig_header):
+        return error("Invalid webhook signature", 401, "invalid_signature")
+
+    data = _body()
+    keyword = str(data.get("body") or data.get("keyword") or data.get("message") or "").strip().upper()
+    first_word = keyword.split()[0] if keyword else ""
+    if first_word not in OPT_OUT_KEYWORDS:
+        return jsonify({"status": "ignored", "reason": "not_opt_out_keyword"}), 200
+
+    email = str(data.get("email") or "").strip().lower()
+    phone = str(data.get("phone") or "").strip()
+    salon_id_raw = data.get("salon_id")
+    if not email and not phone:
+        return error("email or phone is required", 400)
+
+    query = CustomerProfile.query
+    if salon_id_raw:
+        try:
+            query = query.filter(CustomerProfile.salon_id == uuid.UUID(str(salon_id_raw)))
+        except ValueError:
+            return error("Invalid salon_id", 400)
+    if email:
+        query = query.filter(CustomerProfile.email == email)
+    else:
+        query = query.filter(CustomerProfile.phone == phone)
+
+    profiles = query.all()
+    total_suppressed = 0
+    for profile in profiles:
+        total_suppressed += _apply_opt_out(
+            profile,
+            source="webhook_stop",
+            reason=f"webhook:{first_word}",
+            note=keyword[:200],
+        )
+    db.session.commit()
+    return jsonify({"status": "processed", "matched_profiles": len(profiles), "suppressed_messages": total_suppressed})
+
+
+# ---------- Authenticated Customer Self-Service Routes (lfc_* cookies / customer JWT) ----------
+
+def _customer_guard():
+    from flask import g
+    from .customer_auth import current_customer
+
+    customer = current_customer()
+    if not customer:
+        err_msg = getattr(g, "customer_auth_error", None)
+        if err_msg and "CSRF" in err_msg:
+            return None, error(err_msg, 403, "csrf_failed")
+        return None, error(err_msg or "Customer authentication required", 401, "unauthorized")
+    return customer, None
+
+
+@growth.get("/api/customer/card")
+def customer_card_me():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    salon = db.session.get(Salon, customer.salon_id)
+    program = _program_for(customer.salon_id)
+    profile = db.session.get(CustomerProfile, customer.id)
+    now = utcnow()
+    active_rewards = (
+        Reward.query.filter(
+            Reward.customer_id == customer.id,
+            Reward.status == "available",
+            Reward.expires_at > now,
+        )
+        .order_by(Reward.expires_at.asc())
+        .all()
+    )
+    earned_badges = (
+        CustomerBadge.query.filter_by(customer_id=customer.id)
+        .order_by(CustomerBadge.unlocked_at.asc())
+        .all()
+    )
+    badge_shelf = serialize_badge_shelf(earned_rows=earned_badges, lifetime_stamps=customer.lifetime_stamps)
+    badge_info = compute_loyalty_badge(
+        lifetime_stamps=customer.lifetime_stamps,
+        stamps_balance=customer.stamps_balance,
+        stamps_required=program.stamps_required if program else 8,
+        available_rewards_count=len(active_rewards),
+    )
+    last_visit = (
+        Visit.query.filter(Visit.customer_id == customer.id, Visit.status == "stamped")
+        .order_by(Visit.stamped_at.desc())
+        .first()
+    )
+    next_eligible_at = None
+    if last_visit and salon.cooldown_hours > 0:
+        cand = last_visit.stamped_at + timedelta(hours=salon.cooldown_hours)
+        if cand > now:
+            next_eligible_at = cand.isoformat()
+
+    history_rows = (
+        StampLedger.query.filter_by(customer_id=customer.id)
+        .order_by(StampLedger.created_at.desc())
+        .limit(25)
+        .all()
+    )
+    referral_count = ReferralAward.query.filter_by(referrer_customer_id=customer.id).count()
+    return jsonify(
+        {
+            "customer_id": str(customer.id),
+            "member_code": customer.member_code,
+            "salon_id": str(salon.id),
+            "salon": salon.name,
+            "timezone": salon.timezone,
+            "name": customer.display_name,
+            "email": profile.email if profile else None,
+            "email_verified": bool(profile and profile.email_verified_at),
+            "phone": profile.phone if profile else None,
+            "birthday": profile.birthday.isoformat() if (profile and profile.birthday) else None,
+            "stamps": customer.stamps_balance,
+            "lifetime_stamps": customer.lifetime_stamps,
+            "required": program.stamps_required if program else 8,
+            "reward": program.reward_name if program else "Free service",
+            "reward_validity_days": program.reward_validity_days if program else 30,
+            "referral_bonus_stamps": program.referral_bonus_stamps if program else 1,
+            "loyalty_badge": badge_info["tier"],
+            "badge_display": badge_info["display"],
+            "reward_ready": badge_info["reward_ready"],
+            "badges": badge_shelf["badges"],
+            "next_badge": badge_shelf["next_badge"],
+            "next_badge_threshold": badge_shelf["next_badge_threshold"],
+            "stamps_to_next_badge": badge_shelf["stamps_to_next_badge"],
+            "badge_progress_pct": badge_shelf["progress_pct"],
+            "cooldown_hours": salon.cooldown_hours,
+            "next_eligible_at": next_eligible_at,
+            "rewards": [
+                {
+                    "id": str(r.id),
+                    "reward_name": r.reward_name,
+                    "redemption_code": r.redemption_code,
+                    "qr": qr_png_data_uri(r.redemption_code),
+                    "expires_at": r.expires_at.isoformat(),
+                    "source_type": r.source_type,
+                    "status": r.status,
+                }
+                for r in active_rewards
+            ],
+            "history": [
+                {
+                    "id": str(h.id),
+                    "entry_type": h.entry_type,
+                    "delta": h.delta,
+                    "balance_after": h.balance_after,
+                    "created_at": h.created_at.isoformat(),
+                }
+                for h in history_rows
+            ],
+            "referral_code": profile.referral_code if profile else None,
+            "referral_url": f"{current_app.config['PUBLIC_CUSTOMER_BASE_URL']}/join?salon={salon.id}&ref={profile.referral_code}"
+            if profile
+            else None,
+            "referral_count": referral_count,
+            "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
+            "opted_out_at": profile.opted_out_at.isoformat() if (profile and profile.opted_out_at) else None,
+        }
+    )
+
+
+@growth.get("/api/customer/badges")
+def customer_badges_me():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    earned = (
+        CustomerBadge.query.filter_by(customer_id=customer.id)
+        .order_by(CustomerBadge.unlocked_at.asc())
+        .all()
+    )
+    return jsonify(serialize_badge_shelf(earned_rows=earned, lifetime_stamps=customer.lifetime_stamps))
+
+
+@growth.get("/api/customer/rewards")
+def customer_rewards_me():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    rows = Reward.query.filter_by(customer_id=customer.id).order_by(Reward.created_at.desc()).limit(50).all()
+    now = utcnow()
+    items = []
+    for r in rows:
+        effective = "expired" if (r.status == "available" and r.expires_at <= now) else r.status
+        items.append(
+            {
+                "id": str(r.id),
+                "reward_name": r.reward_name,
+                "redemption_code": r.redemption_code,
+                "qr": qr_png_data_uri(r.redemption_code) if effective == "available" else None,
+                "status": effective,
+                "source_type": r.source_type,
+                "expires_at": r.expires_at.isoformat(),
+                "redeemed_at": r.redeemed_at.isoformat() if r.redeemed_at else None,
+                "void_reason": r.void_reason,
+                "created_at": r.created_at.isoformat(),
+            }
+        )
+    return jsonify({"items": items})
+
+
+@growth.get("/api/customer/history")
+def customer_history_me():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    rows = (
+        StampLedger.query.filter_by(customer_id=customer.id)
+        .order_by(StampLedger.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    return jsonify(
+        {
+            "items": [
+                {
+                    "id": str(h.id),
+                    "entry_type": h.entry_type,
+                    "delta": h.delta,
+                    "balance_after": h.balance_after,
+                    "metadata": h.metadata_json,
+                    "created_at": h.created_at.isoformat(),
+                }
+                for h in rows
+            ]
+        }
+    )
+
+
+@growth.patch("/api/customer/profile")
+def customer_profile_update():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    profile = db.session.get(CustomerProfile, customer.id)
+    if not profile:
+        return error("Customer profile not found", 404)
+    data = _body()
+    if "name" in data:
+        name = str(data["name"]).strip()
+        if not 0 < len(name) <= 160:
+            return error("Name must be 1-160 characters")
+        customer.display_name = name
+    if "phone" in data:
+        profile.phone = str(data["phone"] or "").strip()[:32] or None
+    if "birthday" in data:
+        raw_b = data["birthday"]
+        if raw_b in (None, ""):
+            profile.birthday = None
+        else:
+            try:
+                profile.birthday = date.fromisoformat(str(raw_b))
+            except (ValueError, TypeError):
+                return error("Birthday must be YYYY-MM-DD")
+    db.session.commit()
+    return jsonify(
+        {
+            "name": customer.display_name,
+            "phone": profile.phone,
+            "birthday": profile.birthday.isoformat() if profile.birthday else None,
+        }
+    )
+
+
+@growth.post("/api/customer/preferences")
+@rate_limit(20, 300, prefix="cust_prefs")
+def customer_preferences_me():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    profile = db.session.get(CustomerProfile, customer.id)
+    if not profile:
+        return error("Customer profile not found", 404)
+    data = _body()
+    if "marketing_ok" not in data or type(data["marketing_ok"]) is not bool:
+        return error("marketing_ok boolean is required")
+    if data["marketing_ok"]:
+        now = utcnow()
+        profile.marketing_ok = True
+        profile.opted_out_at = None
+        profile.opt_out_reason = None
+        db.session.add(
+            ConsentRecord(
+                salon_id=profile.salon_id,
+                customer_id=customer.id,
+                channel="email",
+                purpose="marketing",
+                action="opt_in",
+                source="customer_profile",
+                policy_version=profile.privacy_version,
+                ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
+                user_agent=(request.headers.get("User-Agent") or "")[:255] or None,
+                created_at=now,
+            )
+        )
+        suppressed = 0
+    else:
+        suppressed = _apply_opt_out(profile, source="customer_profile", reason="customer_self_opt_out")
+    db.session.commit()
+    return jsonify(
+        {
+            "marketing_ok": profile.marketing_ok,
+            "opted_out_at": profile.opted_out_at.isoformat() if profile.opted_out_at else None,
+            "suppressed_messages": suppressed,
+        }
+    )
+
+
+@growth.post("/api/customer/reissue")
+@rate_limit(10, 300, prefix="cust_reissue")
+def customer_reissue_me():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    reason = str(_body().get("reason", "customer_requested_reissue")).strip()[:160]
+    try:
+        idem_key = read_idempotency_key()
+    except InvalidIdempotencyKeyError as exc:
+        return error(str(exc), 400, "invalid_idempotency_key")
+    try:
+        body, status = reissue_card_atomic(
+            customer_id=customer.id,
+            salon_id=customer.salon_id,
+            reason=reason,
+            actor_type="customer",
+            idempotency_key=idem_key,
+        )
+        body["card_url"] = f"{current_app.config['PUBLIC_CUSTOMER_BASE_URL']}/card#{body['token']}"
+        return jsonify(body), status
+    except LoyaltyError as exc:
+        return error(exc.message, exc.status, exc.code)

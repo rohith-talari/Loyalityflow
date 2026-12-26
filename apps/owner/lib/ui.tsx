@@ -1,0 +1,153 @@
+"use client";
+import Link from "next/link";
+import { usePathname } from "next/navigation";
+
+export function OwnerShell({
+  title,
+  brandName,
+  salonId,
+  showNav = true,
+  children,
+}: {
+  title?: string;
+  brandName?: string;
+  salonId?: string;
+  showNav?: boolean;
+  children: React.ReactNode;
+}) {
+  const pathname = usePathname();
+  const q = salonId ? `?salonId=${encodeURIComponent(salonId)}` : "";
+  const displayBrand = brandName ? `${brandName.replace(/\.$/, "")}.` : "Sharp Studio.";
+
+  const navItems = [
+    {
+      href: `/dashboard${q}`,
+      label: "Today",
+      match: pathname === "/dashboard" || pathname === "/feed" || pathname === "/rewards",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <rect x="3" y="3" width="7" height="7" />
+          <rect x="14" y="3" width="7" height="7" />
+          <rect x="3" y="14" width="7" height="7" />
+          <rect x="14" y="14" width="7" height="7" />
+        </svg>
+      ),
+    },
+    {
+      href: `/customers${q}`,
+      label: "Customers",
+      match: pathname === "/customers",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <circle cx="9" cy="8" r="3.5" />
+          <path d="M2 20c1.2-3.5 4-5.5 7-5.5s5.8 2 7 5.5" />
+          <path d="M17 11a3 3 0 1 0 0-6M22 20c-.8-2.4-2.4-4-4.5-4.7" />
+        </svg>
+      ),
+    },
+    {
+      href: `/display${q}`,
+      label: "QR",
+      match: pathname === "/display",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <rect x="3" y="3" width="7" height="7" />
+          <rect x="14" y="3" width="7" height="7" />
+          <rect x="3" y="14" width="7" height="7" />
+          <path d="M14 14h3v3h-3zM18 18h3v3h-3zM18 14h3M14 21h3" />
+        </svg>
+      ),
+    },
+    {
+      href: `/settings${q}`,
+      label: "Settings",
+      match: pathname === "/settings",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c0 .7.4 1.3 1 1.51H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+        </svg>
+      ),
+    },
+  ];
+
+  return (
+    <div className="page-wrap">
+      <header className="topbar no-print">
+        <Link href={showNav ? `/dashboard${q}` : "/"} className="topbar-brand">
+          <span className="topbar-title">{displayBrand}</span>
+        </Link>
+        {title && <span className="topbar-meta">{title}</span>}
+      </header>
+
+      <main className={showNav ? "shell" : "shell narrow no-nav"}>{children}</main>
+
+      {showNav && (
+        <nav className="bottom-nav no-print" aria-label="Owner navigation">
+          {navItems.map((item) => (
+            <Link
+              key={item.label}
+              href={item.href}
+              className="bottom-nav-link"
+              aria-current={item.match ? "page" : undefined}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+            </Link>
+          ))}
+        </nav>
+      )}
+    </div>
+  );
+}
+
+export function LoadingPanel({ text = "Loading…" }: { text?: string }) {
+  return (
+    <section className="panel" aria-busy="true" aria-live="polite">
+      <p className="muted small" style={{ marginTop: 0 }}>
+        {text}
+      </p>
+      <div className="skeleton" style={{ width: "60%" }} />
+      <div className="skeleton" style={{ width: "90%" }} />
+    </section>
+  );
+}
+
+export function formatCountdown(totalSeconds: number): string {
+  const s = Math.max(0, Math.floor(totalSeconds));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+}
+
+export function formatLocalDateTime(iso: string | null | undefined, tz?: string): string {
+  if (!iso) return "—";
+  try {
+    return new Intl.DateTimeFormat(undefined, {
+      dateStyle: "medium",
+      timeStyle: "short",
+      ...(tz ? { timeZone: tz } : {}),
+    }).format(new Date(iso));
+  } catch {
+    return new Date(iso).toLocaleString();
+  }
+}
+
+export const COMMON_TIMEZONES = [
+  "Asia/Kolkata",
+  "UTC",
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Los_Angeles",
+  "America/Toronto",
+  "Europe/London",
+  "Europe/Paris",
+  "Europe/Berlin",
+  "Asia/Dubai",
+  "Asia/Singapore",
+  "Asia/Tokyo",
+  "Australia/Sydney",
+  "Pacific/Auckland",
+  "Pacific/Honolulu",
+];

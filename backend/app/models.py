@@ -1,0 +1,450 @@
+"""SQLAlchemy models for LoyaltyFlow multi-salon loyalty platform."""
+import uuid
+from datetime import datetime, timezone
+from sqlalchemy import CheckConstraint, event, text
+from sqlalchemy.orm.base import NO_VALUE
+from .db_types import GUID, JSONType, UTCDateTime
+from .extensions import db
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+class ImmutableRecordError(RuntimeError):
+    """Raised when attempting to update or delete an append-only ledger/audit record."""
+
+
+class Salon(db.Model):
+    __tablename__ = "salons"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    name = db.Column(db.String(160), nullable=False)
+    timezone = db.Column(db.String(64), nullable=False, default="Asia/Kolkata")
+    cooldown_hours = db.Column(db.Integer, nullable=False, default=20)
+    latitude = db.Column(db.Float, nullable=True)
+    longitude = db.Column(db.Float, nullable=True)
+    geofence_radius_meters = db.Column(db.Integer, nullable=False, default=100)
+    birthday_emails_enabled = db.Column(db.Boolean, nullable=False, default=True)
+    winback_emails_enabled = db.Column(db.Boolean, nullable=False, default=True)
+    winback_days = db.Column(db.Integer, nullable=False, default=45)
+    email_from_name = db.Column(db.String(120), nullable=True)
+    reply_to_email = db.Column(db.String(255), nullable=True)
+    privacy_policy_version = db.Column(db.String(32), nullable=False, default="2026-01")
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("cooldown_hours >= 0 AND cooldown_hours <= 168", name="ck_salons_cooldown_range"),
+        CheckConstraint("geofence_radius_meters >= 10 AND geofence_radius_meters <= 5000", name="ck_salons_geofence_radius"),
+        CheckConstraint("winback_days >= 1 AND winback_days <= 365", name="ck_salons_winback_days"),
+    )
+
+
+class Staff(db.Model):
+    __tablename__ = "staff"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
+    email = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    full_name = db.Column(db.String(160), nullable=False, default="")
+    role = db.Column(db.String(24), nullable=False, default="staff")
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint(
+            "role IN ('platform_admin','owner','manager','receptionist','staff')",
+            name="ck_staff_role",
+        ),
+        CheckConstraint(
+            "(role = 'platform_admin' AND salon_id IS NULL) OR (role <> 'platform_admin' AND salon_id IS NOT NULL)",
+            name="ck_staff_salon_scope",
+        ),
+    )
+
+
+class StaffCredential(db.Model):
+    __tablename__ = "staff_credentials"
+    staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
+    email = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    password_changed_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+class RefreshToken(db.Model):
+    __tablename__ = "refresh_tokens"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="CASCADE"), nullable=False, index=True)
+    jti = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    family_id = db.Column(GUID(), nullable=False, index=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    expires_at = db.Column(UTCDateTime(), nullable=False, index=True)
+    revoked_at = db.Column(UTCDateTime(), nullable=True)
+    replaced_by_jti = db.Column(db.String(64), nullable=True)
+    user_agent = db.Column(db.String(255), nullable=True)
+    ip_hash = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class Customer(db.Model):
+    __tablename__ = "customers"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    member_code = db.Column(db.String(40), nullable=False, unique=True, index=True)
+    display_name = db.Column(db.String(160), nullable=False)
+    # SHA-256 hash of a high-entropy opaque token carried in the customer's QR/card link.
+    member_token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    token_version = db.Column(db.Integer, nullable=False, default=1)
+    stamps_balance = db.Column(db.Integer, nullable=False, default=0)
+    lifetime_stamps = db.Column(db.Integer, nullable=False, default=0)
+    loyalty_badge = db.Column(db.String(32), nullable=False, default="Bronze")
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("stamps_balance >= 0", name="ck_customers_stamps_nonneg"),
+        CheckConstraint("lifetime_stamps >= 0", name="ck_customers_lifetime_nonneg"),
+        CheckConstraint("token_version >= 1", name="ck_customers_token_version"),
+    )
+
+
+class MemberTokenHistory(db.Model):
+    __tablename__ = "member_token_history"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    token_version = db.Column(db.Integer, nullable=False)
+    revoked_reason = db.Column(db.String(160), nullable=False, default="reissued")
+    reissued_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    revoked_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class CustomerProfile(db.Model):
+    __tablename__ = "customer_profiles"
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), primary_key=True)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = db.Column(db.String(255), nullable=False)
+    phone = db.Column(db.String(32), nullable=True, index=True)
+    birthday = db.Column(db.Date, nullable=True)
+    marketing_ok = db.Column(db.Boolean, nullable=False, default=False)
+    opted_out_at = db.Column(UTCDateTime(), nullable=True)
+    opt_out_reason = db.Column(db.String(160), nullable=True)
+    terms_accepted_at = db.Column(UTCDateTime(), nullable=True)
+    email_verified_at = db.Column(UTCDateTime(), nullable=True)
+    privacy_version = db.Column(db.String(32), nullable=False, default="2026-01")
+    referral_code = db.Column(db.String(16), nullable=False, unique=True)
+    referred_by = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("salon_id", "email", name="uq_customer_profile_salon_email"),
+        CheckConstraint("referred_by IS NULL OR referred_by <> customer_id", name="ck_no_self_referral"),
+    )
+
+
+class CustomerBadge(db.Model):
+    """Permanent earned loyalty badges per customer (Bronze at signup, Silver 4, Gold 8, VIP 16)."""
+
+    __tablename__ = "customer_badges"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    badge = db.Column(db.String(16), nullable=False)
+    source_visit_id = db.Column(GUID(), db.ForeignKey("visits.id", ondelete="SET NULL"), nullable=True)
+    unlocked_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("customer_id", "badge", name="uq_customer_badges_customer_badge"),
+        db.Index("ix_customer_badges_salon_badge", "salon_id", "badge"),
+        CheckConstraint("badge IN ('Bronze','Silver','Gold','VIP')", name="ck_customer_badges_name"),
+    )
+
+
+class CustomerAuthCode(db.Model):
+    """Hashed one-time email codes for customer signup, login, and existing-card claiming."""
+
+    __tablename__ = "customer_auth_codes"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = db.Column(db.String(255), nullable=False, index=True)
+    purpose = db.Column(db.String(16), nullable=False)
+    code_hash = db.Column(db.String(64), nullable=False)
+    pending_name = db.Column(db.String(160), nullable=True)
+    pending_phone = db.Column(db.String(32), nullable=True)
+    pending_birthday = db.Column(db.Date, nullable=True)
+    pending_ref_code = db.Column(db.String(16), nullable=True)
+    pending_marketing_ok = db.Column(db.Boolean, nullable=False, default=False)
+    pending_terms_accepted = db.Column(db.Boolean, nullable=False, default=False)
+    claim_customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=True)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    expires_at = db.Column(UTCDateTime(), nullable=False, index=True)
+    consumed_at = db.Column(UTCDateTime(), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        db.Index("ix_customer_auth_codes_lookup", "salon_id", "email", "purpose", "created_at"),
+        CheckConstraint("purpose IN ('signup','login','claim')", name="ck_customer_auth_codes_purpose"),
+        CheckConstraint("attempts >= 0", name="ck_customer_auth_codes_attempts"),
+    )
+
+
+class CustomerRefreshToken(db.Model):
+    """Rotating refresh tokens for customer sessions (isolated from staff refresh_tokens)."""
+
+    __tablename__ = "customer_refresh_tokens"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    jti = db.Column(db.String(64), nullable=False, unique=True, index=True)
+    family_id = db.Column(GUID(), nullable=False, index=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    expires_at = db.Column(UTCDateTime(), nullable=False, index=True)
+    revoked_at = db.Column(UTCDateTime(), nullable=True)
+    replaced_by_jti = db.Column(db.String(64), nullable=True)
+    user_agent = db.Column(db.String(255), nullable=True)
+    ip_hash = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class ConsentRecord(db.Model):
+    """Append-only privacy & consent ledger."""
+
+    __tablename__ = "consent_records"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    channel = db.Column(db.String(16), nullable=False)
+    purpose = db.Column(db.String(32), nullable=False)
+    action = db.Column(db.String(16), nullable=False)
+    source = db.Column(db.String(32), nullable=False)
+    policy_version = db.Column(db.String(32), nullable=False, default="2026-01")
+    note = db.Column(db.String(255), nullable=True)
+    ip_hash = db.Column(db.String(64), nullable=True)
+    user_agent = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("channel IN ('email','sms','terms')", name="ck_consent_channel"),
+        CheckConstraint("action IN ('opt_in','opt_out','accepted')", name="ck_consent_action"),
+    )
+
+
+class LoyaltyProgram(db.Model):
+    __tablename__ = "loyalty_programs"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, unique=True)
+    stamps_required = db.Column(db.Integer, nullable=False, default=8)
+    reward_name = db.Column(db.String(160), nullable=False, default="Free service")
+    reward_validity_days = db.Column(db.Integer, nullable=False, default=30)
+    referral_bonus_stamps = db.Column(db.Integer, nullable=False, default=1)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("stamps_required >= 2 AND stamps_required <= 50", name="ck_program_stamps_required"),
+        CheckConstraint("reward_validity_days >= 1 AND reward_validity_days <= 365", name="ck_program_validity_days"),
+        CheckConstraint("referral_bonus_stamps >= 0 AND referral_bonus_stamps <= 10", name="ck_program_ref_bonus"),
+    )
+
+
+class DailyQr(db.Model):
+    __tablename__ = "daily_qrs"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    local_date = db.Column(db.Date, nullable=False)
+    window_start = db.Column(UTCDateTime(), nullable=True)
+    expires_at = db.Column(UTCDateTime(), nullable=True, index=True)
+    token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    status = db.Column(db.String(16), nullable=False, default="active")
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    rotated_at = db.Column(UTCDateTime(), nullable=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("salon_id", "window_start", name="uq_daily_qr_salon_window"),
+        db.Index("ix_daily_qrs_salon_status_expires", "salon_id", "status", "expires_at"),
+        CheckConstraint("status IN ('active','expired')", name="ck_daily_qr_status"),
+    )
+
+
+class Visit(db.Model):
+    __tablename__ = "visits"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    daily_qr_id = db.Column(GUID(), db.ForeignKey("daily_qrs.id"), nullable=False)
+    source = db.Column(db.String(16), nullable=False, default="qr_scan")
+    status = db.Column(db.String(16), nullable=False, default="stamped")
+    latitude = db.Column(db.Float, nullable=True)
+    longitude = db.Column(db.Float, nullable=True)
+    accuracy_meters = db.Column(db.Float, nullable=True)
+    distance_meters = db.Column(db.Float, nullable=True)
+    stamped_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    voided_at = db.Column(UTCDateTime(), nullable=True)
+    voided_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    void_reason = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        db.Index("ix_visit_customer_salon_status_stamped", "customer_id", "salon_id", "status", "stamped_at"),
+        db.Index("ix_visit_customer_salon_created", "customer_id", "salon_id", "created_at"),
+        db.Index(
+            "uq_visits_customer_qr_stamped",
+            "customer_id",
+            "daily_qr_id",
+            unique=True,
+            postgresql_where=text("status = 'stamped'"),
+            sqlite_where=text("status = 'stamped'"),
+        ),
+        CheckConstraint("source IN ('qr_scan')", name="ck_visit_source"),
+        CheckConstraint("status IN ('stamped','voided')", name="ck_visit_status"),
+    )
+
+
+class StampLedger(db.Model):
+    """Append-only stamp ledger recording every stamp credit and debit."""
+
+    __tablename__ = "stamp_ledger"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    visit_id = db.Column(GUID(), db.ForeignKey("visits.id"), nullable=True, index=True)
+    entry_type = db.Column(db.String(24), nullable=False, default="visit_stamp")
+    delta = db.Column(db.Integer, nullable=False)
+    balance_after = db.Column(db.Integer, nullable=False)
+    metadata_json = db.Column(JSONType(), nullable=False, default=dict)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("customer_id", "visit_id", "entry_type", name="uq_ledger_customer_visit_type"),
+        CheckConstraint("balance_after >= 0", name="ck_stamp_ledger_balance_nonneg"),
+        CheckConstraint(
+            "entry_type IN ('visit_stamp','referral_bonus','reward_unlock','adjustment')",
+            name="ck_stamp_ledger_entry_type",
+        ),
+    )
+
+
+class ReferralAward(db.Model):
+    """Guarantees at most one referrer bonus per referred friend across concurrent visits."""
+
+    __tablename__ = "referral_awards"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    referrer_customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    referred_customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, unique=True)
+    source_visit_id = db.Column(GUID(), db.ForeignKey("visits.id"), nullable=False, unique=True)
+    bonus_stamps = db.Column(db.Integer, nullable=False, default=1)
+    awarded_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("referrer_customer_id <> referred_customer_id", name="ck_referral_not_self"),
+        CheckConstraint("bonus_stamps >= 1", name="ck_referral_bonus_pos"),
+    )
+
+
+class Reward(db.Model):
+    __tablename__ = "rewards"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    source_visit_id = db.Column(GUID(), db.ForeignKey("visits.id"), nullable=True, index=True)
+    source_type = db.Column(db.String(24), nullable=False, default="visit")
+    reward_name = db.Column(db.String(160), nullable=False)
+    redemption_code = db.Column(db.String(24), nullable=False, unique=True, index=True)
+    redemption_token_hash = db.Column(db.String(64), nullable=False, unique=True)
+    status = db.Column(db.String(16), nullable=False, default="available")
+    expires_at = db.Column(UTCDateTime(), nullable=False)
+    redeemed_at = db.Column(UTCDateTime(), nullable=True)
+    redeemed_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    voided_at = db.Column(UTCDateTime(), nullable=True)
+    voided_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    void_reason = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        db.Index("ix_rewards_salon_status_expires", "salon_id", "status", "expires_at"),
+        CheckConstraint("status IN ('available','redeemed','voided','expired')", name="ck_rewards_status"),
+        CheckConstraint("source_type IN ('visit','referral_bonus','manual')", name="ck_rewards_source_type"),
+    )
+
+
+class Message(db.Model):
+    __tablename__ = "messages"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = db.Column(db.String(16), nullable=False)
+    key = db.Column(db.String(64), nullable=False)
+    subject = db.Column(db.String(200), nullable=False, default="A note from your salon")
+    text = db.Column(db.Text, nullable=False)
+    status = db.Column(db.String(16), nullable=False, default="queued")
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    last_error = db.Column(db.String(255), nullable=True)
+    sent_at = db.Column(UTCDateTime(), nullable=True)
+    suppressed_at = db.Column(UTCDateTime(), nullable=True)
+    suppression_reason = db.Column(db.String(120), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("customer_id", "key", name="uq_messages_customer_key"),
+        CheckConstraint("kind IN ('birthday','winback')", name="ck_messages_kind"),
+        CheckConstraint("status IN ('queued','sent','suppressed','failed')", name="ck_messages_status"),
+    )
+
+
+class IdempotencyKey(db.Model):
+    __tablename__ = "idempotency_keys"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
+    scope = db.Column(db.String(64), nullable=False)
+    key = db.Column(db.String(128), nullable=False)
+    request_hash = db.Column(db.String(64), nullable=False)
+    response_status = db.Column(db.Integer, nullable=False)
+    response_body = db.Column(JSONType(), nullable=False, default=dict)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    expires_at = db.Column(UTCDateTime(), nullable=False, index=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("salon_id", "scope", "key", name="uq_idempotency_salon_scope_key"),
+    )
+
+
+class AuditLog(db.Model):
+    """Append-only immutable audit log for security, loyalty, and auth events."""
+
+    __tablename__ = "audit_logs"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    actor_type = db.Column(db.String(16), nullable=False, default="system")
+    event_type = db.Column(db.String(64), nullable=False, index=True)
+    entity_type = db.Column(db.String(48), nullable=True)
+    entity_id = db.Column(GUID(), nullable=True)
+    request_id = db.Column(db.String(64), nullable=True)
+    metadata_json = db.Column(JSONType(), nullable=False, default=dict)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
+
+    __table_args__ = (
+        CheckConstraint("actor_type IN ('staff','customer','system','webhook')", name="ck_audit_actor_type"),
+    )
+
+
+# Application-level immutability guards (paired with PostgreSQL triggers in schema.sql & migrations).
+for _immutable_model in (AuditLog, StampLedger, ConsentRecord):
+    @event.listens_for(_immutable_model, "before_update")
+    def _block_update(mapper, connection, target, _name=_immutable_model.__tablename__):
+        raise ImmutableRecordError(f"{_name} is append-only and cannot be updated")
+
+    @event.listens_for(_immutable_model, "before_delete")
+    def _block_delete(mapper, connection, target, _name=_immutable_model.__tablename__):
+        raise ImmutableRecordError(f"{_name} is append-only and cannot be deleted")
+
+
+@event.listens_for(Customer.member_code, "set")
+def _immutable_member_code(target, value, oldvalue, initiator):
+    if oldvalue not in (None, NO_VALUE) and oldvalue != value:
+        raise ImmutableRecordError("customers.member_code is immutable once assigned")

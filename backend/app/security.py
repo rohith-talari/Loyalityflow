@@ -1,0 +1,102 @@
+"""Cryptographic tokens, password hashing (Argon2id + Werkzeug fallback), signed unsubscribe & HMAC webhooks."""
+import hashlib
+import hmac
+import secrets
+from argon2 import PasswordHasher
+from argon2.exceptions import VerifyMismatchError, InvalidHashError
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from werkzeug.security import check_password_hash as werkzeug_check_password_hash
+
+_ph = PasswordHasher()
+_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"  # unambiguous alphanumeric
+
+
+def new_token(nbytes: int = 32) -> str:
+    return secrets.token_urlsafe(nbytes)
+
+
+def new_numeric_challenge(digits: int = 8) -> str:
+    return f"{secrets.randbelow(10 ** digits):0{digits}d}"
+
+
+def new_otp_code(digits: int = 6) -> str:
+    return f"{secrets.randbelow(10 ** digits):0{digits}d}"
+
+
+def otp_hash(code: str, secret: str) -> str:
+    return hmac.new(secret.encode("utf-8"), f"loyaltyflow-otp:{code.strip()}".encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def new_referral_code(length: int = 8) -> str:
+    return "".join(secrets.choice(_CODE_ALPHABET) for _ in range(length))
+
+
+def new_redemption_code() -> str:
+    left = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(4))
+    right = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(4))
+    return f"LF-{left}-{right}"
+
+
+def token_hash(value: str) -> str:
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def hash_ip(ip_addr: str | None, secret: str) -> str | None:
+    if not ip_addr:
+        return None
+    return hmac.new(secret.encode("utf-8"), ip_addr.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def constant_time_equal(a: str, b: str) -> bool:
+    return hmac.compare_digest(a.encode("utf-8"), b.encode("utf-8"))
+
+
+def hash_password(password: str) -> str:
+    return _ph.hash(password)
+
+
+def verify_password(stored_hash: str, password: str) -> tuple[bool, bool]:
+    """Return (is_valid, needs_rehash). Supports Argon2id and legacy Werkzeug hashes."""
+    if not stored_hash or not password:
+        return False, False
+    if stored_hash.startswith("$argon2"):
+        try:
+            _ph.verify(stored_hash, password)
+            return True, _ph.check_needs_rehash(stored_hash)
+        except (VerifyMismatchError, InvalidHashError):
+            return False, False
+    # Legacy Werkzeug scrypt / pbkdf2 compatibility
+    ok = werkzeug_check_password_hash(stored_hash, password)
+    return ok, ok
+
+
+def _unsubscribe_serializer(secret_key: str) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(secret_key, salt="loyaltyflow-email-unsubscribe")
+
+
+def generate_unsubscribe_token(secret_key: str, customer_id: str, salon_id: str) -> str:
+    return _unsubscribe_serializer(secret_key).dumps({"cid": str(customer_id), "sid": str(salon_id)})
+
+
+def verify_unsubscribe_token(secret_key: str, token: str, max_age_seconds: int = 60 * 60 * 24 * 365) -> dict | None:
+    try:
+        data = _unsubscribe_serializer(secret_key).loads(token, max_age=max_age_seconds)
+        if not isinstance(data, dict) or "cid" not in data or "sid" not in data:
+            return None
+        return data
+    except (BadSignature, SignatureExpired):
+        return None
+
+
+def compute_webhook_signature(secret: str, raw_body: bytes) -> str:
+    return hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
+
+
+def verify_webhook_signature(secret: str, raw_body: bytes, provided_header: str | None) -> bool:
+    if not secret or not provided_header:
+        return False
+    provided = provided_header.strip()
+    if provided.lower().startswith("sha256="):
+        provided = provided[7:].strip()
+    expected = compute_webhook_signature(secret, raw_body)
+    return hmac.compare_digest(expected, provided)

@@ -1,0 +1,14 @@
+.env
+.env.local
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+.next/
+.DS_Store
+.neon
+backend/instance/
+*.db
+*.sqlite*
+*.log

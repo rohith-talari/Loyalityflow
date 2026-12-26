@@ -1,0 +1,24 @@
+:root {
+  --bg-espresso: #1b1410;
+  --bg-surface: #241b15;
+  --accent-amber: #a86b2d;
+  --accent-amber-hover: #bd7a35;
+  --text-ivory: #f4ede2;
+  --text-muted: #c9bfb0;
+  --border-subtle: rgba(244, 237, 226, 0.35);
+}
+
+.font-serif-display {
+  font-family: var(--font-serif), Georgia, serif;
+}
+
+.font-sans-ui {
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+@media (max-width: 768px) {
+  .hero-title {
+    font-size: 3.1rem;
+    line-height: 1.05;
+  }
+}

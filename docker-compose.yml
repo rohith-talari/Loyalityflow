@@ -1,0 +1,174 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-loyaltyflow}
+      POSTGRES_USER: ${POSTGRES_USER:-loyalty}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-prod}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-loyalty} -d ${POSTGRES_DB:-loyaltyflow}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+
+  api:
+    build:
+      context: ./backend
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-this-secret-minimum-32-chars!!}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-minimum-32-chars-change!!}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-loyalty}:${POSTGRES_PASSWORD:-change-me-in-prod}@postgres:5432/${POSTGRES_DB:-loyaltyflow}
+      REDIS_URL: redis://redis:6379/0
+      FRONTEND_ORIGINS: ${FRONTEND_ORIGINS:-http://localhost:3000,http://localhost:3001}
+      PUBLIC_FRONTEND_BASE_URL: ${PUBLIC_CUSTOMER_BASE_URL:-http://localhost:3000}
+      PUBLIC_CUSTOMER_BASE_URL: ${PUBLIC_CUSTOMER_BASE_URL:-http://localhost:3000}
+      PUBLIC_OWNER_BASE_URL: ${PUBLIC_OWNER_BASE_URL:-http://localhost:3001}
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-http://localhost:5000}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      ALLOW_PUBLIC_SALON_SIGNUP: ${ALLOW_PUBLIC_SALON_SIGNUP:-true}
+      DEV_LOG_OTP: ${DEV_LOG_OTP:-true}
+      RUN_MIGRATIONS: "true"
+      RUN_SEED: ${RUN_SEED:-true}
+      TRUST_PROXY_COUNT: ${TRUST_PROXY_COUNT:-0}
+      SALON_QR_TTL_MINUTES: ${SALON_QR_TTL_MINUTES:-60}
+      DAILY_QR_ROTATION_MINUTES: ${DAILY_QR_ROTATION_MINUTES:-60}
+      OPT_OUT_WEBHOOK_SECRET: ${OPT_OUT_WEBHOOK_SECRET:-}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
+      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
+      SMTP_FROM: ${SMTP_FROM:-no-reply@loyaltyflow.local}
+      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-LoyaltyFlow}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      WALLET_PASSES_ENABLED: ${WALLET_PASSES_ENABLED:-false}
+    ports:
+      - "5000:5000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/ready').read()\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: ./backend
+    command: ["celery", "-A", "app.celery_entry.celery", "worker", "--loglevel=INFO", "--concurrency=2"]
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-this-secret-minimum-32-chars!!}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-minimum-32-chars-change!!}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-loyalty}:${POSTGRES_PASSWORD:-change-me-in-prod}@postgres:5432/${POSTGRES_DB:-loyaltyflow}
+      REDIS_URL: redis://redis:6379/0
+      PUBLIC_CUSTOMER_BASE_URL: ${PUBLIC_CUSTOMER_BASE_URL:-http://localhost:3000}
+      PUBLIC_OWNER_BASE_URL: ${PUBLIC_OWNER_BASE_URL:-http://localhost:3001}
+      PUBLIC_API_BASE_URL: ${PUBLIC_API_BASE_URL:-http://localhost:5000}
+      SALON_QR_TTL_MINUTES: ${SALON_QR_TTL_MINUTES:-60}
+      SMTP_HOST: ${SMTP_HOST:-}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_FROM: ${SMTP_FROM:-no-reply@loyaltyflow.local}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  beat:
+    build:
+      context: ./backend
+    deploy:
+      replicas: 1
+    command: ["celery", "-A", "app.celery_entry.celery", "beat", "--loglevel=INFO", "-s", "/var/lib/celery/celerybeat-schedule"]
+    env_file:
+      - path: ./backend/.env
+        required: false
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      SECRET_KEY: ${SECRET_KEY:-dev-only-change-this-secret-minimum-32-chars!!}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev-only-jwt-secret-minimum-32-chars-change!!}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-loyalty}:${POSTGRES_PASSWORD:-change-me-in-prod}@postgres:5432/${POSTGRES_DB:-loyaltyflow}
+      REDIS_URL: redis://redis:6379/0
+      SALON_QR_TTL_MINUTES: ${SALON_QR_TTL_MINUTES:-60}
+      CELERY_BEAT_SCHEDULE_FILENAME: /var/lib/celery/celerybeat-schedule
+    volumes:
+      - beatdata:/var/lib/celery
+    depends_on:
+      api:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
+
+  customer:
+    build:
+      context: ./apps/customer
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ""
+        API_PROXY_URL: http://api:5000
+        NEXT_PUBLIC_DEFAULT_SALON_ID: ${NEXT_PUBLIC_DEFAULT_SALON_ID:-}
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ""
+      API_PROXY_URL: http://api:5000
+      NEXT_PUBLIC_DEFAULT_SALON_ID: ${NEXT_PUBLIC_DEFAULT_SALON_ID:-}
+    ports:
+      - "3000:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+  owner:
+    build:
+      context: ./apps/owner
+      args:
+        NEXT_PUBLIC_API_BASE_URL: ""
+        API_PROXY_URL: http://api:5000
+        NEXT_PUBLIC_CUSTOMER_APP_URL: ${PUBLIC_CUSTOMER_BASE_URL:-http://localhost:3000}
+        NEXT_PUBLIC_DEFAULT_SALON_ID: ${NEXT_PUBLIC_DEFAULT_SALON_ID:-}
+    environment:
+      NEXT_PUBLIC_API_BASE_URL: ""
+      API_PROXY_URL: http://api:5000
+      NEXT_PUBLIC_CUSTOMER_APP_URL: ${PUBLIC_CUSTOMER_BASE_URL:-http://localhost:3000}
+      NEXT_PUBLIC_DEFAULT_SALON_ID: ${NEXT_PUBLIC_DEFAULT_SALON_ID:-}
+    ports:
+      - "3001:3001"
+    depends_on:
+      api:
+        condition: service_healthy
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  redisdata:
+  beatdata:
