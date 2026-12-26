@@ -2,9 +2,12 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import {
+  clearPendingRef,
   customerFetch,
   markJustSignedUp,
+  readPendingRef,
   readPendingScan,
+  savePendingRef,
   savePendingScan,
 } from "../../lib/api";
 import { CustomerShell, friendlyAuthError } from "../../lib/ui";
@@ -27,6 +30,7 @@ export default function JoinPage() {
   const [phone, setPhone] = useState("");
   const [birthday, setBirthday] = useState("");
   const [refCode, setRefCode] = useState("");
+  const [detailsOpen, setDetailsOpen] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [marketingOk, setMarketingOk] = useState(false);
   const [smsOk, setSmsOk] = useState(false);
@@ -39,12 +43,18 @@ export default function JoinPage() {
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
-    setRefCode((q.get("ref") || "").toUpperCase());
     const saved = readPendingScan();
     const explicitSalon = q.get("salon") || q.get("salonId") || saved?.salonId || "";
     const explicitToken = q.get("token") || saved?.qrToken || "";
+    const urlRef = (q.get("ref") || "").trim().toUpperCase().slice(0, 16);
+    const initialRef = urlRef || (explicitSalon ? readPendingRef(explicitSalon) : "");
+    if (initialRef) {
+      setRefCode(initialRef);
+      setDetailsOpen(true);
+    }
     if (explicitToken) setQrToken(explicitToken);
     if (explicitSalon && explicitToken) savePendingScan(explicitSalon, explicitToken);
+    if (explicitSalon && urlRef) savePendingRef(explicitSalon, urlRef);
 
     const init = async () => {
       const sid = explicitSalon;
@@ -113,6 +123,7 @@ export default function JoinPage() {
       const saved = readPendingScan();
       const targetSalon = salonId || saved?.salonId || "";
       const targetToken = qrToken || saved?.qrToken || "";
+      clearPendingRef();
       if (targetSalon && targetToken) {
         savePendingScan(targetSalon, targetToken);
         markJustSignedUp();
@@ -149,6 +160,12 @@ export default function JoinPage() {
       {notice && (
         <p className="toast ok" role="status">
           {notice}
+        </p>
+      )}
+      {refCode.trim() && !codeSent && (
+        <p className="toast ok" role="status">
+          Invite code <strong className="mono">{refCode.trim().toUpperCase()}</strong> applied — your friend gets a bonus
+          stamp after your first scan.
         </p>
       )}
       {error && (
@@ -201,7 +218,11 @@ export default function JoinPage() {
             <span>Email me haircut reminders &amp; salon updates (optional).</span>
           </label>
 
-          <details className="details-optional">
+          <details
+            className="details-optional"
+            open={detailsOpen}
+            onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}
+          >
             <summary>+ Add phone for SMS reminders, birthday or referral</summary>
             <label htmlFor="j-phone">
               Phone (for SMS reminders)
@@ -244,7 +265,11 @@ export default function JoinPage() {
                 id="j-ref"
                 className="field mono"
                 value={refCode}
-                onChange={(e) => setRefCode(e.target.value.toUpperCase())}
+                onChange={(e) => {
+                const next = e.target.value.toUpperCase();
+                setRefCode(next);
+                if (salonId && next.trim()) savePendingRef(salonId, next);
+              }}
                 maxLength={16}
                 placeholder="ABCD1234"
               />

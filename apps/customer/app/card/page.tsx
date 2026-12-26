@@ -16,6 +16,7 @@ type CardData = {
   required: number;
   reward: string;
   referral_bonus_stamps: number;
+  referral_code?: string | null;
   referral_url: string | null;
   referral_count: number;
   loyalty_badge: string;
@@ -35,6 +36,62 @@ export default function CardPage() {
   const [loading, setLoading] = useState(true);
   const [legacyToken, setLegacyToken] = useState("");
   const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
+  const [canShare, setCanShare] = useState(false);
+
+  useEffect(() => {
+    setCanShare(typeof navigator !== "undefined" && typeof navigator.share === "function");
+  }, []);
+
+  function fullReferralUrl(raw: string): string {
+    if (/^https?:\/\//i.test(raw)) return raw;
+    if (typeof window !== "undefined") {
+      return new URL(raw.startsWith("/") ? raw : `/${raw}`, window.location.origin).toString();
+    }
+    return raw;
+  }
+
+  async function copyInviteLink(raw: string) {
+    const url = fullReferralUrl(raw);
+    setCopyError("");
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(url);
+      } else {
+        throw new Error("clipboard_unavailable");
+      }
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+      try {
+        const ta = document.createElement("textarea");
+        ta.value = url;
+        ta.setAttribute("readonly", "");
+        ta.style.position = "fixed";
+        ta.style.left = "-9999px";
+        document.body.appendChild(ta);
+        ta.select();
+        const ok = document.execCommand("copy");
+        document.body.removeChild(ta);
+        if (!ok) throw new Error("exec_failed");
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2500);
+      } catch {
+        setCopyError("Long-press the link above to copy it.");
+      }
+    }
+  }
+
+  async function shareInviteLink(raw: string, salonName: string) {
+    const url = fullReferralUrl(raw);
+    try {
+      await navigator.share({
+        title: `Join ${salonName}`,
+        text: `Get your stamp card at ${salonName} using my invite link:`,
+        url,
+      });
+    } catch {}
+  }
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -180,18 +237,45 @@ export default function CardPage() {
                 Earn <strong>{card.referral_bonus_stamps}</strong> bonus stamp when a friend completes their first scan.
                 ({card.referral_count} completed)
               </p>
-              <button
-                type="button"
-                className="button secondary lg"
-                onClick={() =>
-                  navigator.clipboard.writeText(card.referral_url!).then(() => {
-                    setCopied(true);
-                    setTimeout(() => setCopied(false), 2500);
-                  })
-                }
-              >
-                {copied ? "Invite link copied" : "Copy invite link"}
-              </button>
+              {card.referral_code && (
+                <p className="small" style={{ margin: "0 0 8px" }}>
+                  Code: <span className="pill mono">{card.referral_code}</span>
+                </p>
+              )}
+              <input
+                type="text"
+                className="field mono"
+                readOnly
+                aria-label="Referral invite link"
+                value={fullReferralUrl(card.referral_url)}
+                onFocus={(e) => e.currentTarget.select()}
+                style={{ fontSize: 13, marginBottom: 10 }}
+              />
+              {copyError && (
+                <p className="muted small" role="status" style={{ margin: "0 0 8px" }}>
+                  {copyError}
+                </p>
+              )}
+              <div className="row" style={{ gap: 8 }}>
+                <button
+                  type="button"
+                  className="button secondary lg"
+                  style={{ flex: 1 }}
+                  onClick={() => void copyInviteLink(card.referral_url!)}
+                >
+                  {copied ? "Invite link copied" : "Copy invite link"}
+                </button>
+                {canShare && (
+                  <button
+                    type="button"
+                    className="button lg"
+                    style={{ flex: 1 }}
+                    onClick={() => void shareInviteLink(card.referral_url!, card.salon)}
+                  >
+                    Share
+                  </button>
+                )}
+              </div>
             </section>
           )}
         </>

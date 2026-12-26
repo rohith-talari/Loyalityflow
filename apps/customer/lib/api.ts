@@ -3,9 +3,38 @@
 export const API = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
 
 const PENDING_SCAN_KEY = "lf_pending_scan";
+const PENDING_REF_KEY = "lf_pending_ref";
 const JUST_SIGNED_UP_KEY = "lf_just_signed_up";
 
 export type PendingScan = { salonId: string; qrToken: string };
+export type PendingRef = { salonId: string; refCode: string };
+
+export function savePendingRef(salonId: string, refCode: string): void {
+  const clean = refCode.trim().toUpperCase().slice(0, 16);
+  if (!salonId || !clean) return;
+  try {
+    sessionStorage.setItem(PENDING_REF_KEY, JSON.stringify({ salonId, refCode: clean }));
+  } catch {}
+}
+
+export function readPendingRef(salonId?: string): string {
+  try {
+    const raw = sessionStorage.getItem(PENDING_REF_KEY);
+    if (!raw) return "";
+    const parsed = JSON.parse(raw) as { salonId?: string; refCode?: string };
+    if (!parsed.refCode || !parsed.salonId) return "";
+    if (salonId && parsed.salonId !== salonId) return "";
+    return parsed.refCode;
+  } catch {
+    return "";
+  }
+}
+
+export function clearPendingRef(): void {
+  try {
+    sessionStorage.removeItem(PENDING_REF_KEY);
+  } catch {}
+}
 
 export function savePendingScan(salonId: string, qrToken: string): void {
   if (!salonId || !qrToken) return;

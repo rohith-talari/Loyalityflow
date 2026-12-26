@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
-import { API, customerFetch, readPendingScan } from "../../lib/api";
+import { API, customerFetch, readPendingRef, readPendingScan, savePendingRef } from "../../lib/api";
 import { CustomerShell, LoadingPanel, formatLocalDateTime } from "../../lib/ui";
 
 type Service = {
@@ -60,16 +60,21 @@ export default function MenuPage() {
         setLoggedIn(false);
       }
 
+      const urlParams = new URLSearchParams(location.search);
       const id =
-        new URLSearchParams(location.search).get("salon") ||
+        urlParams.get("salon") ||
         saved?.salonId ||
         sessionSalonId;
       if (!id) {
         setError("Scan a salon's QR code or log in to see its menu.");
         return;
       }
+      const urlRef = (urlParams.get("ref") || "").trim().toUpperCase().slice(0, 16);
+      const activeRef = urlRef || readPendingRef(id);
+      if (urlRef) savePendingRef(id, urlRef);
       const params = new URLSearchParams({ salon: id });
       if (saved?.qrToken && saved.salonId === id) params.set("token", saved.qrToken);
+      if (activeRef) params.set("ref", activeRef);
       setJoinHref(`/join?${params.toString()}`);
 
       const res = await fetch(`${API}/api/public/salons/${encodeURIComponent(id)}/menu`, {

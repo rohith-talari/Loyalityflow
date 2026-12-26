@@ -8,7 +8,9 @@ import {
   customerFetch,
   generateIdempotencyKey,
   peekJustSignedUp,
+  readPendingRef,
   readPendingScan,
+  savePendingRef,
   savePendingScan,
 } from "../../lib/api";
 import { AddToHomeScreen, CustomerShell, Stamps, formatLocalDateTime } from "../../lib/ui";
@@ -206,8 +208,10 @@ export default function ScanPage() {
       await customerFetch("/api/customer/auth/me");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        const joinUrl = `/join?salon=${encodeURIComponent(sid)}&token=${encodeURIComponent(tok)}`;
-        window.location.replace(joinUrl);
+        const ref = readPendingRef(sid);
+        const qp = new URLSearchParams({ salon: sid, token: tok });
+        if (ref) qp.set("ref", ref);
+        window.location.replace(`/join?${qp.toString()}`);
         return;
       }
       setFriendlyError(mapApiError(e, false));
@@ -283,6 +287,7 @@ export default function ScanPage() {
     const p = new URLSearchParams(window.location.search);
     let sid = p.get("salon") || p.get("salonId") || "";
     let tok = p.get("token") || "";
+    const urlRef = (p.get("ref") || "").trim().toUpperCase().slice(0, 16);
 
     if (sid && tok) {
       savePendingScan(sid, tok);
@@ -292,6 +297,9 @@ export default function ScanPage() {
         sid = sid || saved.salonId;
         tok = tok || saved.qrToken;
       }
+    }
+    if (sid && urlRef) {
+      savePendingRef(sid, urlRef);
     }
 
     if (!sid || !tok) {

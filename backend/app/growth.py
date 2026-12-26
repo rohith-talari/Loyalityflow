@@ -274,7 +274,7 @@ def card():
                 for h in history_rows
             ],
             "referral_code": profile.referral_code if profile else None,
-            "referral_url": f"{_base_url()}/join?salon={salon.id}&ref={profile.referral_code}" if profile else None,
+            "referral_url": f"{_base_url()}/join?salon={salon.id}&ref={profile.referral_code}" if (profile and profile.referral_code) else None,
             "referral_count": referral_count,
             "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
             "opted_out_at": profile.opted_out_at.isoformat() if (profile and profile.opted_out_at) else None,
@@ -916,8 +916,8 @@ def customer_card_me():
                 for h in history_rows
             ],
             "referral_code": profile.referral_code if profile else None,
-            "referral_url": f"{current_app.config['PUBLIC_CUSTOMER_BASE_URL']}/join?salon={salon.id}&ref={profile.referral_code}"
-            if profile
+            "referral_url": f"{_base_url()}/join?salon={salon.id}&ref={profile.referral_code}"
+            if (profile and profile.referral_code)
             else None,
             "referral_count": referral_count,
             "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
