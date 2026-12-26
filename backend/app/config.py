@@ -138,7 +138,7 @@ class Config:
 
     # Menu photo -> structured template extraction (Gemini Vision if key set; Tesseract OCR fallback)
     GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-    GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
     MENU_OCR_ENABLED = _bool("MENU_OCR_ENABLED", True)
 
     # Inbound STOP / opt-out webhook HMAC-SHA256 verification secret

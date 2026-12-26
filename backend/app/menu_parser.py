@@ -307,7 +307,7 @@ def _extract_gemini_text(body: dict) -> str:
     return _strip_json_fences("\n".join(texts))
 
 
-def extract_menu_with_gemini(jpeg_bytes: bytes, api_key: str, model: str = "gemini-2.5-flash") -> list[dict] | None:
+def extract_menu_with_gemini(jpeg_bytes: bytes, api_key: str, model: str = "gemini-3.5-flash-lite") -> list[dict] | None:
     """Extract structured salon menu items from a JPEG photo using Gemini Vision REST API."""
     _tls.last_gemini_error = None
     if not api_key:
@@ -391,7 +391,7 @@ def extract_services_from_photo(jpeg_bytes: bytes, cfg) -> dict:
     _tls.last_gemini_error = None
     _tls.last_ocr_error = None
     api_key = str(cfg.get("GEMINI_API_KEY") or "").strip()
-    model = str(cfg.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
+    model = str(cfg.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
     if api_key:
         items = extract_menu_with_gemini(jpeg_bytes, api_key, model)
         if items is not None:
