@@ -12,7 +12,13 @@ from .idempotency import (
     lookup_idempotent_response,
     save_idempotent_response,
 )
-from .member_qr import BADGE_THRESHOLDS, BADGE_TIERS, compute_loyalty_badge, serialize_badge_shelf
+from .member_qr import (
+    BADGE_THRESHOLDS,
+    BADGE_TIERS,
+    REFERRALS_PER_BADGE,
+    compute_loyalty_badge,
+    serialize_badge_shelf,
+)
 from .models import (
     Customer,
     CustomerBadge,
@@ -39,6 +45,75 @@ class LoyaltyError(Exception):
         self.extra = extra or {}
 
 
+def count_visited_referrals(salon_id, referrer_customer_id) -> int:
+    """Count distinct referred friends who completed at least one non-voided stamped visit at this same salon."""
+    return int(
+        db.session.execute(
+            select(func.count(func.distinct(CustomerProfile.customer_id)))
+            .join(Visit, Visit.customer_id == CustomerProfile.customer_id)
+            .where(
+                CustomerProfile.salon_id == salon_id,
+                CustomerProfile.referred_by == referrer_customer_id,
+                Visit.salon_id == salon_id,
+                Visit.status == "stamped",
+            )
+        ).scalar_one()
+        or 0
+    )
+
+
+def _earned_badge_names(customer_id) -> set[str]:
+    return {
+        row[0]
+        for row in db.session.execute(
+            select(CustomerBadge.badge).where(CustomerBadge.customer_id == customer_id)
+        ).all()
+    }
+
+
+def _unlock_next_referral_badge(
+    *,
+    salon_id,
+    referrer: Customer,
+    visit_id,
+    referral_count: int,
+    now: datetime,
+) -> str | None:
+    """Complete one next unearned badge every 3 visited referrals at the same salon."""
+    if referral_count <= 0 or referral_count % REFERRALS_PER_BADGE != 0:
+        return None
+    existing = _earned_badge_names(referrer.id)
+    for _threshold, name in BADGE_TIERS:
+        if name not in existing:
+            db.session.add(
+                CustomerBadge(
+                    customer_id=referrer.id,
+                    salon_id=salon_id,
+                    badge=name,
+                    source_visit_id=visit_id,
+                    unlocked_at=now,
+                )
+            )
+            referrer.loyalty_badge = name
+            record_audit(
+                "badge.unlocked",
+                salon_id=salon_id,
+                actor_type="system",
+                entity_type="customer",
+                entity_id=referrer.id,
+                metadata={
+                    "member_code": referrer.member_code,
+                    "badge": name,
+                    "reason": "referral_milestone",
+                    "referral_count": referral_count,
+                    "lifetime_stamps": referrer.lifetime_stamps,
+                    "source_visit_id": str(visit_id) if visit_id else None,
+                },
+            )
+            return name
+    return None
+
+
 def sync_customer_badges(
     *,
     customer: Customer,
@@ -46,21 +121,16 @@ def sync_customer_badges(
     source_visit_id=None,
     now: datetime | None = None,
 ) -> list[str]:
-    """Ensure every earned badge (Bronze at signup, Silver 4, Gold 8, VIP 16) is saved permanently in customer_badges."""
+    """Ensure every earned badge (Bronze at signup, Silver 4, Gold 8, VIP 16, plus persisted referral badges) stays saved."""
     ts = now or utcnow()
     lifetime = max(0, int(customer.lifetime_stamps or 0))
-    existing = {
-        row[0]
-        for row in db.session.execute(
-            select(CustomerBadge.badge).where(CustomerBadge.customer_id == customer.id)
-        ).all()
-    }
+    existing = _earned_badge_names(customer.id)
     newly_unlocked: list[str] = []
     highest = "Bronze"
     for threshold, name in BADGE_TIERS:
-        if lifetime >= threshold:
+        if lifetime >= threshold or name in existing:
             highest = name
-            if name not in existing:
+            if lifetime >= threshold and name not in existing:
                 db.session.add(
                     CustomerBadge(
                         customer_id=customer.id,
@@ -81,16 +151,33 @@ def _revoke_unearned_badges(
     salon_id,
     actor_staff_id,
     visit_id,
+    lost_referral_milestone: bool = False,
 ) -> list[str]:
-    """On stamp void, remove badges whose threshold exceeds updated lifetime_stamps (always keep Bronze)."""
+    """On stamp void, remove badges unearned by stamps (and any single badge tied to a lost 3-referral milestone)."""
     lifetime = max(0, int(customer.lifetime_stamps or 0))
     rows = CustomerBadge.query.filter_by(customer_id=customer.id).all()
     revoked: list[str] = []
+    to_delete_ids: set = set()
+    # Revoke any badge directly unlocked by this voided visit if lifetime stamps no longer reach its threshold.
+    for row in rows:
+        threshold = BADGE_THRESHOLDS.get(row.badge, 0)
+        if threshold > 0 and row.source_visit_id == visit_id and lifetime < threshold:
+            to_delete_ids.add(row.id)
+    # If a 3-referral milestone was lost (e.g. Friend #1 voided when Friend #3 unlocked the badge),
+    # revoke the highest remaining badge above lifetime_stamps (if one wasn't already picked above).
+    if lost_referral_milestone and not to_delete_ids:
+        candidates = [
+            r for r in rows if BADGE_THRESHOLDS.get(r.badge, 0) > 0 and lifetime < BADGE_THRESHOLDS.get(r.badge, 0)
+        ]
+        if candidates:
+            highest_cand = max(candidates, key=lambda r: BADGE_THRESHOLDS.get(r.badge, 0))
+            to_delete_ids.add(highest_cand.id)
+
     remaining_highest = "Bronze"
     highest_threshold = 0
     for row in rows:
         threshold = BADGE_THRESHOLDS.get(row.badge, 0)
-        if threshold > 0 and lifetime < threshold:
+        if row.id in to_delete_ids:
             revoked.append(row.badge)
             db.session.delete(row)
             record_audit(
@@ -103,6 +190,7 @@ def _revoke_unearned_badges(
                 metadata={
                     "member_code": customer.member_code,
                     "badge": row.badge,
+                    "reason": "referral_milestone_reversed" if lost_referral_milestone else "stamp_voided",
                     "lifetime_stamps_after": lifetime,
                     "voided_visit_id": str(visit_id),
                 },
@@ -214,6 +302,7 @@ def _apply_stamps(
         stamps_balance=customer.stamps_balance,
         stamps_required=program.stamps_required,
         available_rewards_count=avail_count,
+        earned_badges=_earned_badge_names(customer.id),
     )
     customer.loyalty_badge = badge_info["tier"]
     badge_upgraded = badge_info["tier"] != previous_badge
@@ -231,6 +320,7 @@ def _reverse_stamps(
     reason: str,
     now: datetime,
     prefer_source_type: str | None = None,
+    lost_referral_milestone: bool = False,
 ) -> dict:
     """Reverse `delta` stamps atomically, voiding dependent rewards if balance would drop below 0."""
     stamps_req = program.stamps_required
@@ -335,6 +425,7 @@ def _reverse_stamps(
         salon_id=salon.id,
         actor_staff_id=staff.id,
         visit_id=visit_id,
+        lost_referral_milestone=lost_referral_milestone,
     )
     return {
         "stamps_balance": customer.stamps_balance,
@@ -362,7 +453,12 @@ def _build_stamp_response(
     salon: Salon | None = None,
 ) -> dict:
     earned_rows = CustomerBadge.query.filter_by(customer_id=customer.id).order_by(CustomerBadge.unlocked_at.asc()).all()
-    shelf = serialize_badge_shelf(earned_rows=earned_rows, lifetime_stamps=customer.lifetime_stamps)
+    ref_count = count_visited_referrals(salon.id if salon else customer.salon_id, customer.id)
+    shelf = serialize_badge_shelf(
+        earned_rows=earned_rows,
+        lifetime_stamps=customer.lifetime_stamps,
+        referral_count=ref_count,
+    )
     return {
         "status": "stamped",
         "already_stamped": already_stamped,
@@ -507,6 +603,7 @@ def scan_to_stamp_atomic(
                 stamps_balance=locked_cust.stamps_balance,
                 stamps_required=program.stamps_required,
                 available_rewards_count=avail_count,
+                earned_badges=_earned_badge_names(locked_cust.id),
             )
             body = _build_stamp_response(
                 visit=existing_visit,
@@ -625,69 +722,81 @@ def scan_to_stamp_atomic(
             )
 
         referral_bonus_awarded = False
+        referral_badge_unlocked = None
         if (
             prior_stamped_count == 0
             and potential_referrer_id is not None
-            and program.referral_bonus_stamps > 0
             and potential_referrer_id in locked_customers
         ):
-            already_awarded = db.session.execute(
-                select(ReferralAward.id).where(ReferralAward.referred_customer_id == locked_cust.id)
-            ).first()
-            if not already_awarded:
-                referrer = locked_customers[potential_referrer_id]
-                db.session.add(
-                    ReferralAward(
-                        salon_id=salon.id,
-                        referrer_customer_id=referrer.id,
-                        referred_customer_id=locked_cust.id,
-                        source_visit_id=visit.id,
-                        bonus_stamps=program.referral_bonus_stamps,
-                        awarded_at=now,
+            referrer = locked_customers[potential_referrer_id]
+            if program.referral_bonus_stamps > 0:
+                already_awarded = db.session.execute(
+                    select(ReferralAward.id).where(ReferralAward.referred_customer_id == locked_cust.id)
+                ).first()
+                if not already_awarded:
+                    db.session.add(
+                        ReferralAward(
+                            salon_id=salon.id,
+                            referrer_customer_id=referrer.id,
+                            referred_customer_id=locked_cust.id,
+                            source_visit_id=visit.id,
+                            bonus_stamps=program.referral_bonus_stamps,
+                            awarded_at=now,
+                        )
                     )
-                )
-                ref_rewards, ref_prev_badge, ref_upgraded, ref_badge_info, _ = _apply_stamps(
-                    salon=salon,
-                    customer=referrer,
-                    program=program,
-                    visit_id=visit.id,
-                    delta=program.referral_bonus_stamps,
-                    entry_type="referral_bonus",
-                    source_type="referral_bonus",
-                    now=now,
-                    metadata={"referred_customer_id": str(locked_cust.id), "referred_member_code": locked_cust.member_code},
-                )
-                if ref_upgraded:
+                    ref_rewards, ref_prev_badge, ref_upgraded, ref_badge_info, _ = _apply_stamps(
+                        salon=salon,
+                        customer=referrer,
+                        program=program,
+                        visit_id=visit.id,
+                        delta=program.referral_bonus_stamps,
+                        entry_type="referral_bonus",
+                        source_type="referral_bonus",
+                        now=now,
+                        metadata={"referred_customer_id": str(locked_cust.id), "referred_member_code": locked_cust.member_code},
+                    )
+                    if ref_upgraded:
+                        record_audit(
+                            "badge.upgraded",
+                            salon_id=salon.id,
+                            actor_type="system",
+                            entity_type="customer",
+                            entity_id=referrer.id,
+                            metadata={
+                                "member_code": referrer.member_code,
+                                "previous_badge": ref_prev_badge,
+                                "loyalty_badge": ref_badge_info["tier"],
+                                "lifetime_stamps": referrer.lifetime_stamps,
+                            },
+                        )
                     record_audit(
-                        "badge.upgraded",
+                        "referral.bonus_awarded",
                         salon_id=salon.id,
                         actor_type="system",
                         entity_type="customer",
                         entity_id=referrer.id,
                         metadata={
                             "member_code": referrer.member_code,
-                            "previous_badge": ref_prev_badge,
+                            "referred_customer_id": str(locked_cust.id),
+                            "referred_member_code": locked_cust.member_code,
+                            "visit_id": str(visit.id),
+                            "bonus_stamps": program.referral_bonus_stamps,
                             "loyalty_badge": ref_badge_info["tier"],
-                            "lifetime_stamps": referrer.lifetime_stamps,
+                            "referrer_reward_unlocked": bool(ref_rewards),
                         },
                     )
-                record_audit(
-                    "referral.bonus_awarded",
-                    salon_id=salon.id,
-                    actor_type="system",
-                    entity_type="customer",
-                    entity_id=referrer.id,
-                    metadata={
-                        "member_code": referrer.member_code,
-                        "referred_customer_id": str(locked_cust.id),
-                        "referred_member_code": locked_cust.member_code,
-                        "visit_id": str(visit.id),
-                        "bonus_stamps": program.referral_bonus_stamps,
-                        "loyalty_badge": ref_badge_info["tier"],
-                        "referrer_reward_unlocked": bool(ref_rewards),
-                    },
-                )
-                referral_bonus_awarded = True
+                    referral_bonus_awarded = True
+            # Every 3 distinct friends who joined this same salon and completed their first visit
+            # unlocks one next unearned badge tier permanently.
+            db.session.flush()
+            visited_refs = count_visited_referrals(salon.id, referrer.id)
+            referral_badge_unlocked = _unlock_next_referral_badge(
+                salon_id=salon.id,
+                referrer=referrer,
+                visit_id=visit.id,
+                referral_count=visited_refs,
+                now=now,
+            )
 
         first_reward = unlocked_rewards[0] if unlocked_rewards else None
         record_audit(
@@ -744,6 +853,7 @@ def scan_to_stamp_atomic(
                 stamps_balance=locked_cust.stamps_balance,
                 stamps_required=program.stamps_required,
                 available_rewards_count=_available_rewards_count(locked_cust.id, now),
+                earned_badges=_earned_badge_names(locked_cust.id),
             )
             return (
                 _build_stamp_response(
@@ -803,10 +913,16 @@ def void_stamp_atomic(
     ref_award = db.session.execute(
         select(ReferralAward).where(ReferralAward.source_visit_id == visit.id).with_for_update()
     ).scalar_one_or_none()
+    referred_prof = db.session.get(CustomerProfile, visit.customer_id)
+    referrer_id = (
+        ref_award.referrer_customer_id
+        if ref_award
+        else (referred_prof.referred_by if (referred_prof and referred_prof.referred_by != visit.customer_id) else None)
+    )
 
     lock_ids = [visit.customer_id]
-    if ref_award and ref_award.referrer_customer_id != visit.customer_id:
-        lock_ids.append(ref_award.referrer_customer_id)
+    if referrer_id and referrer_id != visit.customer_id:
+        lock_ids.append(referrer_id)
     lock_ids.sort(key=lambda x: str(x))
 
     locked_customers = {
@@ -828,10 +944,17 @@ def void_stamp_atomic(
         db.session.rollback()
         raise LoyaltyError("Associated customer or loyalty program not found", 409)
 
+    refs_before = (
+        count_visited_referrals(salon.id, referrer_id)
+        if (referrer_id and referrer_id in locked_customers)
+        else 0
+    )
+
     visit.status = "voided"
     visit.voided_at = now
     visit.voided_by_staff_id = staff.id
     visit.void_reason = clean_reason[:255]
+    db.session.flush()
 
     cust_rev = _reverse_stamps(
         salon=salon,
@@ -846,37 +969,56 @@ def void_stamp_atomic(
     )
 
     ref_rev = None
-    if ref_award and ref_award.referrer_customer_id in locked_customers:
-        referrer = locked_customers[ref_award.referrer_customer_id]
-        bonus_n = ref_award.bonus_stamps
-        db.session.delete(ref_award)
-        ref_rev = _reverse_stamps(
-            salon=salon,
-            customer=referrer,
-            program=program,
-            staff=staff,
-            visit_id=visit.id,
-            delta=bonus_n,
-            reason=f"Referred visit voided: {clean_reason}",
-            now=now,
-            prefer_source_type="referral_bonus",
-        )
-        record_audit(
-            "referral.bonus_reversed",
-            salon_id=salon.id,
-            actor_staff_id=staff.id,
-            actor_type="staff",
-            entity_type="customer",
-            entity_id=referrer.id,
-            metadata={
-                "member_code": referrer.member_code,
-                "referred_customer_id": str(customer.id),
-                "voided_visit_id": str(visit.id),
-                "bonus_stamps_reversed": bonus_n,
-                "voided_rewards": ref_rev["voided_rewards"],
-                "revoked_badges": ref_rev["revoked_badges"],
-            },
-        )
+    if referrer_id and referrer_id in locked_customers:
+        referrer = locked_customers[referrer_id]
+        refs_after = count_visited_referrals(salon.id, referrer.id)
+        lost_milestone = (refs_before // REFERRALS_PER_BADGE) > (refs_after // REFERRALS_PER_BADGE)
+        if ref_award:
+            bonus_n = ref_award.bonus_stamps
+            db.session.delete(ref_award)
+            ref_rev = _reverse_stamps(
+                salon=salon,
+                customer=referrer,
+                program=program,
+                staff=staff,
+                visit_id=visit.id,
+                delta=bonus_n,
+                reason=f"Referred visit voided: {clean_reason}",
+                now=now,
+                prefer_source_type="referral_bonus",
+                lost_referral_milestone=lost_milestone,
+            )
+            record_audit(
+                "referral.bonus_reversed",
+                salon_id=salon.id,
+                actor_staff_id=staff.id,
+                actor_type="staff",
+                entity_type="customer",
+                entity_id=referrer.id,
+                metadata={
+                    "member_code": referrer.member_code,
+                    "referred_customer_id": str(customer.id),
+                    "voided_visit_id": str(visit.id),
+                    "bonus_stamps_reversed": bonus_n,
+                    "voided_rewards": ref_rev["voided_rewards"],
+                    "revoked_badges": ref_rev["revoked_badges"],
+                },
+            )
+        elif lost_milestone:
+            revoked = _revoke_unearned_badges(
+                customer=referrer,
+                salon_id=salon.id,
+                actor_staff_id=staff.id,
+                visit_id=visit.id,
+                lost_referral_milestone=True,
+            )
+            ref_rev = {
+                "stamps_balance": referrer.stamps_balance,
+                "lifetime_stamps": referrer.lifetime_stamps,
+                "loyalty_badge": referrer.loyalty_badge,
+                "voided_rewards": [],
+                "revoked_badges": revoked,
+            }
 
     record_audit(
         "visit.voided",

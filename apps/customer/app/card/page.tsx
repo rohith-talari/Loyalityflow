@@ -19,6 +19,8 @@ type CardData = {
   referral_code?: string | null;
   referral_url: string | null;
   referral_count: number;
+  referrals_per_badge?: number;
+  referrals_to_next_badge?: number;
   loyalty_badge: string;
   badge_display: string;
   reward_ready: boolean;
@@ -234,8 +236,13 @@ export default function CardPage() {
             <section className="panel">
               <h2 style={{ fontSize: 24 }}>Bring a friend</h2>
               <p className="muted small" style={{ marginTop: 0 }}>
-                Earn <strong>{card.referral_bonus_stamps}</strong> bonus stamp when a friend completes their first scan.
-                ({card.referral_count} completed)
+                Earn <strong>{card.referral_bonus_stamps}</strong> bonus stamp per friend who visits, and complete your{" "}
+                <strong>next badge</strong> after every <strong>{card.referrals_per_badge ?? 3}</strong> friends who
+                visit this salon.
+                <br />
+                {card.next_badge
+                  ? `${card.referral_count} completed • ${card.referrals_to_next_badge ?? Math.max(1, 3 - (card.referral_count % 3))} more referral${(card.referrals_to_next_badge ?? 3) === 1 ? "" : "s"} to unlock ${card.next_badge}`
+                  : `${card.referral_count} completed • Highest VIP badge unlocked!`}
               </p>
               {card.referral_code && (
                 <p className="small" style={{ margin: "0 0 8px" }}>

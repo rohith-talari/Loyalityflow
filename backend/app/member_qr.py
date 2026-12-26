@@ -17,17 +17,17 @@ BADGE_TIERS = (
 )
 
 BADGE_THRESHOLDS = {name: threshold for threshold, name in BADGE_TIERS}
+REFERRALS_PER_BADGE = 3
 
 
-def serialize_badge_shelf(*, earned_rows: list, lifetime_stamps: int) -> dict:
+def serialize_badge_shelf(*, earned_rows: list, lifetime_stamps: int, referral_count: int = 0) -> dict:
     """Build full badge shelf (Bronze/Silver/Gold/VIP) with unlocked_at timestamps and progress to next tier."""
     earned_map = {r.badge: r.unlocked_at.isoformat() if r.unlocked_at else None for r in earned_rows}
     earned_count = max(0, int(lifetime_stamps or 0))
+    ref_count = max(0, int(referral_count or 0))
     items = []
-    next_badge = None
-    next_threshold = None
-    prev_threshold = 0
-    for threshold, name in BADGE_TIERS:
+    highest_unlocked_idx = 0
+    for idx, (threshold, name) in enumerate(BADGE_TIERS):
         unlocked = name in earned_map
         items.append(
             {
@@ -37,18 +37,27 @@ def serialize_badge_shelf(*, earned_rows: list, lifetime_stamps: int) -> dict:
                 "unlocked_at": earned_map.get(name),
             }
         )
-        if not unlocked and next_badge is None and earned_count < threshold:
+        if unlocked or earned_count >= threshold:
+            highest_unlocked_idx = max(highest_unlocked_idx, idx)
+
+    next_badge = None
+    next_threshold = None
+    prev_threshold = BADGE_TIERS[highest_unlocked_idx][0]
+    for idx in range(highest_unlocked_idx + 1, len(BADGE_TIERS)):
+        threshold, name = BADGE_TIERS[idx]
+        if name not in earned_map:
             next_badge = name
             next_threshold = threshold
-        elif earned_count >= threshold:
-            prev_threshold = threshold
+            break
 
     if next_badge is not None and next_threshold is not None and next_threshold > prev_threshold:
         progress_pct = min(100, max(0, int(round(((earned_count - prev_threshold) / (next_threshold - prev_threshold)) * 100))))
         stamps_to_next = max(0, next_threshold - earned_count)
+        referrals_to_next = REFERRALS_PER_BADGE - (ref_count % REFERRALS_PER_BADGE)
     else:
         progress_pct = 100
         stamps_to_next = 0
+        referrals_to_next = 0
 
     return {
         "badges": items,
@@ -57,6 +66,9 @@ def serialize_badge_shelf(*, earned_rows: list, lifetime_stamps: int) -> dict:
         "next_badge_threshold": next_threshold,
         "stamps_to_next_badge": stamps_to_next,
         "progress_pct": progress_pct,
+        "referral_count": ref_count,
+        "referrals_per_badge": REFERRALS_PER_BADGE,
+        "referrals_to_next_badge": referrals_to_next,
     }
 
 
@@ -173,22 +185,23 @@ def compute_loyalty_badge(
     stamps_balance: int,
     stamps_required: int = 8,
     available_rewards_count: int = 0,
+    earned_badges=None,
 ) -> dict:
-    """Compute loyalty tier badge and Reward Ready display state."""
+    """Compute loyalty tier badge (respecting both stamp thresholds and permanent earned badges) and Reward Ready state."""
     earned = max(0, int(lifetime_stamps or 0))
-    tier = "Bronze"
-    next_badge = None
-    stamps_to_next = 0
+    earned_set = set(earned_badges or ())
+    tier_idx = 0
     for idx, (threshold, name) in enumerate(BADGE_TIERS):
-        if earned >= threshold:
-            tier = name
-            if idx + 1 < len(BADGE_TIERS):
-                next_threshold, next_name = BADGE_TIERS[idx + 1]
-                next_badge = next_name
-                stamps_to_next = max(0, next_threshold - earned)
-            else:
-                next_badge = None
-                stamps_to_next = 0
+        if earned >= threshold or name in earned_set:
+            tier_idx = max(tier_idx, idx)
+
+    tier = BADGE_TIERS[tier_idx][1]
+    if tier_idx + 1 < len(BADGE_TIERS):
+        next_threshold, next_badge = BADGE_TIERS[tier_idx + 1]
+        stamps_to_next = max(0, next_threshold - earned)
+    else:
+        next_badge = None
+        stamps_to_next = 0
 
     reward_ready = bool(available_rewards_count > 0 or stamps_balance >= stamps_required)
     display = f"{stamps_required}-stamp Reward Ready" if reward_ready else tier

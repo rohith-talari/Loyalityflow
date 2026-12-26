@@ -285,3 +285,89 @@ def test_qr_url_uses_env_var_and_rejects_missing_or_localhost_in_prod(
     assert body["salon_name"] == "Velvet Hair"
     assert body["timezone"] == salon.timezone
     assert body["program_reward_name"] == "Free blowout"
+
+
+def test_three_visited_referrals_same_salon_unlocks_one_badge_and_reverses_on_void(
+    app, client, make_salon, make_staff, bearer_headers, customer_headers
+):
+    salon_a, _ = make_salon(name="Ref Salon A", cooldown_hours=0, stamps_required=8, referral_bonus_stamps=1)
+    salon_b, _ = make_salon(name="Ref Salon B", cooldown_hours=0, stamps_required=8, referral_bonus_stamps=1)
+    make_staff("owner@refa.test", role="owner", salon=salon_a)
+    owner_a_h = bearer_headers("owner@refa.test")
+
+    alice_h, _ = customer_headers(salon_a.id, name="Alice", email="alice@ref3.test")
+    alice_card = client.get("/api/customer/card", headers=alice_h).get_json()
+    assert alice_card["loyalty_badge"] == "Bronze"
+    assert alice_card["referral_count"] == 0
+    assert alice_card["referrals_per_badge"] == 3
+    assert alice_card["referrals_to_next_badge"] == 3
+
+    # Alice joins Salon B too, with a friend visiting Salon B (must NOT count toward Salon A)
+    alice_b_h, _ = customer_headers(salon_b.id, name="Alice B", email="alice@ref3.test")
+    alice_b_ref = client.get("/api/customer/card", headers=alice_b_h).get_json()["referral_code"]
+    other_h, _ = customer_headers(salon_b.id, name="Other", email="other@refb.test", ref=alice_b_ref)
+    tok_b = _qr_token(client, salon_b.id)
+    assert client.post("/api/customer/scan", headers=other_h, json={"salon_id": str(salon_b.id), "qr_token": tok_b, "latitude": 12.9716, "longitude": 77.5946}).status_code == 200
+
+    # Friends 1 & 2 sign up and visit Salon A; Friend 3 signs up but does NOT visit yet
+    tok_a = _qr_token(client, salon_a.id)
+    f1_h, _ = customer_headers(salon_a.id, name="F1", email="f1@ref3.test", ref=alice_card["referral_code"])
+    f2_h, _ = customer_headers(salon_a.id, name="F2", email="f2@ref3.test", ref=alice_card["referral_code"])
+    f3_h, _ = customer_headers(salon_a.id, name="F3", email="f3@ref3.test", ref=alice_card["referral_code"])
+
+    r1 = client.post("/api/customer/scan", headers=f1_h, json={"salon_id": str(salon_a.id), "qr_token": tok_a, "latitude": 12.9716, "longitude": 77.5946})
+    r2 = client.post("/api/customer/scan", headers=f2_h, json={"salon_id": str(salon_a.id), "qr_token": tok_a, "latitude": 12.9716, "longitude": 77.5946})
+    assert r1.status_code == 200 and r2.status_code == 200
+    f1_visit_id = r1.get_json()["visit_id"]
+
+    # After 2 visited + 1 unvisited (plus 1 at Salon B), Alice is still Bronze
+    c_mid = client.get("/api/customer/card", headers=alice_h).get_json()
+    assert c_mid["loyalty_badge"] == "Bronze"
+    assert c_mid["referral_count"] == 2
+    assert c_mid["referrals_to_next_badge"] == 1
+    assert c_mid["lifetime_stamps"] == 2
+
+    # Friend 3 visits Salon A -> 3rd visited referral unlocks Silver permanently even at 3 stamps (< 4)!
+    r3 = client.post("/api/customer/scan", headers=f3_h, json={"salon_id": str(salon_a.id), "qr_token": tok_a, "latitude": 12.9716, "longitude": 77.5946})
+    assert r3.status_code == 200
+    c_after3 = client.get("/api/customer/card", headers=alice_h).get_json()
+    assert c_after3["lifetime_stamps"] == 3
+    assert c_after3["referral_count"] == 3
+    assert c_after3["loyalty_badge"] == "Silver"
+    assert c_after3["next_badge"] == "Gold"
+    assert c_after3["referrals_to_next_badge"] == 3
+    assert {b["badge"] for b in c_after3["badges"] if b["unlocked"]} == {"Bronze", "Silver"}
+
+    # Alice gets her own 4th stamp later -> stays Silver (must NOT double-unlock Gold!)
+    r_alice = client.post("/api/customer/scan", headers=alice_h, json={"salon_id": str(salon_a.id), "qr_token": tok_a, "latitude": 12.9716, "longitude": 77.5946})
+    assert r_alice.status_code == 200
+    c_after4 = client.get("/api/customer/card", headers=alice_h).get_json()
+    assert c_after4["lifetime_stamps"] == 4
+    assert c_after4["loyalty_badge"] == "Silver"
+    assert {b["badge"] for b in c_after4["badges"] if b["unlocked"]} == {"Bronze", "Silver"}
+
+    # Voiding Friend 1's visit drops referrals 3 -> 2 and stamps 4 -> 3 -> revokes Silver!
+    v1 = client.post(
+        f"/api/salons/{salon_a.id}/checkins/{f1_visit_id}/void",
+        headers=owner_a_h,
+        json={"reason": "Test reversal"},
+    )
+    assert v1.status_code == 200
+    c_rev = client.get("/api/customer/card", headers=alice_h).get_json()
+    assert c_rev["referral_count"] == 2
+    assert c_rev["lifetime_stamps"] == 3
+    assert c_rev["loyalty_badge"] == "Bronze"
+    assert {b["badge"] for b in c_rev["badges"] if b["unlocked"]} == {"Bronze"}
+
+    # Works even when referral_bonus_stamps == 0
+    salon_z, _ = make_salon(name="Zero Bonus Salon", cooldown_hours=0, stamps_required=8, referral_bonus_stamps=0)
+    z_h, _ = customer_headers(salon_z.id, name="Zara", email="zara@zero.test")
+    z_ref = client.get("/api/customer/card", headers=z_h).get_json()["referral_code"]
+    tok_z = _qr_token(client, salon_z.id)
+    for i in range(3):
+        fh, _ = customer_headers(salon_z.id, name=f"ZF{i}", email=f"zf{i}@zero.test", ref=z_ref)
+        assert client.post("/api/customer/scan", headers=fh, json={"salon_id": str(salon_z.id), "qr_token": tok_z, "latitude": 12.9716, "longitude": 77.5946}).status_code == 200
+    z_card = client.get("/api/customer/card", headers=z_h).get_json()
+    assert z_card["lifetime_stamps"] == 0
+    assert z_card["referral_count"] == 3
+    assert z_card["loyalty_badge"] == "Silver"

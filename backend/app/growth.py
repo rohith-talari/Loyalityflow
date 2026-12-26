@@ -18,6 +18,7 @@ from .extensions import db
 from .idempotency import InvalidIdempotencyKeyError, read_idempotency_key
 from .loyalty_service import (
     LoyaltyError,
+    count_visited_referrals,
     redeem_reward_atomic,
     reissue_card_atomic,
     void_or_reverse_reward_atomic,
@@ -203,19 +204,24 @@ def card():
         .limit(25)
         .all()
     )
-    referral_count = ReferralAward.query.filter_by(referrer_customer_id=customer.id).count()
+    referral_count = count_visited_referrals(salon.id, customer.id)
     wallet = get_wallet_links(salon, customer, program, raw_token)
     earned_badges = (
         CustomerBadge.query.filter_by(customer_id=customer.id)
         .order_by(CustomerBadge.unlocked_at.asc())
         .all()
     )
-    badge_shelf = serialize_badge_shelf(earned_rows=earned_badges, lifetime_stamps=customer.lifetime_stamps)
+    badge_shelf = serialize_badge_shelf(
+        earned_rows=earned_badges,
+        lifetime_stamps=customer.lifetime_stamps,
+        referral_count=referral_count,
+    )
     badge_info = compute_loyalty_badge(
         lifetime_stamps=customer.lifetime_stamps,
         stamps_balance=customer.stamps_balance,
         stamps_required=program.stamps_required,
         available_rewards_count=len(active_rewards),
+        earned_badges=[b.badge for b in earned_badges],
     )
     qr_payload = build_member_qr_payload(
         salon_id=salon.id,
@@ -276,6 +282,8 @@ def card():
             "referral_code": profile.referral_code if profile else None,
             "referral_url": f"{_base_url()}/join?salon={salon.id}&ref={profile.referral_code}" if (profile and profile.referral_code) else None,
             "referral_count": referral_count,
+            "referrals_per_badge": badge_shelf["referrals_per_badge"],
+            "referrals_to_next_badge": badge_shelf["referrals_to_next_badge"],
             "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
             "opted_out_at": profile.opted_out_at.isoformat() if (profile and profile.opted_out_at) else None,
             "google_wallet_url": wallet["google_wallet_url"],
@@ -504,6 +512,11 @@ def list_customers(salon_id):
             if v.customer_id not in latest_visit_map:
                 latest_visit_map[v.customer_id] = (v.status, v.stamped_at.isoformat())
 
+    earned_badge_map: dict = {}
+    if cids:
+        for cb in CustomerBadge.query.filter(CustomerBadge.customer_id.in_(cids), CustomerBadge.salon_id == sid).all():
+            earned_badge_map.setdefault(cb.customer_id, set()).add(cb.badge)
+
     items = []
     for c, p in rows:
         avail = avail_map.get(c.id, 0)
@@ -512,6 +525,7 @@ def list_customers(salon_id):
             stamps_balance=c.stamps_balance,
             stamps_required=stamps_req,
             available_rewards_count=avail,
+            earned_badges=earned_badge_map.get(c.id),
         )
         lv = latest_visit_map.get(c.id)
         items.append(
@@ -827,12 +841,18 @@ def customer_card_me():
         .order_by(CustomerBadge.unlocked_at.asc())
         .all()
     )
-    badge_shelf = serialize_badge_shelf(earned_rows=earned_badges, lifetime_stamps=customer.lifetime_stamps)
+    referral_count = count_visited_referrals(salon.id, customer.id)
+    badge_shelf = serialize_badge_shelf(
+        earned_rows=earned_badges,
+        lifetime_stamps=customer.lifetime_stamps,
+        referral_count=referral_count,
+    )
     badge_info = compute_loyalty_badge(
         lifetime_stamps=customer.lifetime_stamps,
         stamps_balance=customer.stamps_balance,
         stamps_required=program.stamps_required if program else 8,
         available_rewards_count=len(active_rewards),
+        earned_badges=[b.badge for b in earned_badges],
     )
     last_visit = (
         Visit.query.filter(Visit.customer_id == customer.id, Visit.status == "stamped")
@@ -851,7 +871,6 @@ def customer_card_me():
         .limit(25)
         .all()
     )
-    referral_count = ReferralAward.query.filter_by(referrer_customer_id=customer.id).count()
     from .models import SalonService, SalonUpdate
 
     public_updates = (
@@ -920,6 +939,8 @@ def customer_card_me():
             if (profile and profile.referral_code)
             else None,
             "referral_count": referral_count,
+            "referrals_per_badge": badge_shelf["referrals_per_badge"],
+            "referrals_to_next_badge": badge_shelf["referrals_to_next_badge"],
             "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
             "sms_ok": bool(profile.sms_ok and profile.opted_out_at is None) if profile else False,
             "preferred_service_id": str(profile.preferred_service_id) if (profile and profile.preferred_service_id) else None,
@@ -946,7 +967,14 @@ def customer_badges_me():
         .order_by(CustomerBadge.unlocked_at.asc())
         .all()
     )
-    return jsonify(serialize_badge_shelf(earned_rows=earned, lifetime_stamps=customer.lifetime_stamps))
+    ref_count = count_visited_referrals(customer.salon_id, customer.id)
+    return jsonify(
+        serialize_badge_shelf(
+            earned_rows=earned,
+            lifetime_stamps=customer.lifetime_stamps,
+            referral_count=ref_count,
+        )
+    )
 
 
 @growth.get("/api/customer/rewards")

@@ -10,6 +10,9 @@ type BadgeShelf = {
   next_badge_threshold: number | null;
   stamps_to_next_badge: number;
   progress_pct: number;
+  referral_count?: number;
+  referrals_per_badge?: number;
+  referrals_to_next_badge?: number;
 };
 
 export default function BadgesPage() {
@@ -59,6 +62,13 @@ export default function BadgesPage() {
             >
               <div className="progress-fill" style={{ width: `${data.progress_pct}%` }} />
             </div>
+            {data.next_badge && (
+              <p className="muted small" style={{ margin: "10px 0 0" }}>
+                Or invite <strong>{data.referrals_per_badge ?? 3}</strong> friends to visit this salon to complete{" "}
+                <strong>{data.next_badge}</strong> ({(data.referral_count ?? 0) % (data.referrals_per_badge ?? 3)}/
+                {data.referrals_per_badge ?? 3} visited referrals).
+              </p>
+            )}
           </section>
 
           <div style={{ display: "grid", gap: 12 }}>
