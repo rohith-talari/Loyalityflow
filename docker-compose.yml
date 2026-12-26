@@ -58,27 +58,13 @@ services:
       TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       SMS_WEBHOOK_URL: ${SMS_WEBHOOK_URL:-}
       SMS_WEBHOOK_TOKEN: ${SMS_WEBHOOK_TOKEN:-}
+      # Email/Brevo/SMTP settings come from ./backend/.env (env_file) so blank defaults never override them.
       RUN_MIGRATIONS: "true"
       RUN_SEED: ${RUN_SEED:-true}
       TRUST_PROXY_COUNT: ${TRUST_PROXY_COUNT:-0}
       SALON_QR_TTL_MINUTES: ${SALON_QR_TTL_MINUTES:-60}
       DAILY_QR_ROTATION_MINUTES: ${DAILY_QR_ROTATION_MINUTES:-60}
       OPT_OUT_WEBHOOK_SECRET: ${OPT_OUT_WEBHOOK_SECRET:-}
-      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-}
-      BREVO_API_KEY: ${BREVO_API_KEY:-}
-      BREVO_API_URL: ${BREVO_API_URL:-https://api.brevo.com/v3/smtp/email}
-      EMAIL_FROM: ${EMAIL_FROM:-no-reply@loyaltyflow.local}
-      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-LoyaltyFlow}
-      EMAIL_DAILY_GLOBAL_LIMIT: ${EMAIL_DAILY_GLOBAL_LIMIT:-300}
-      EMAIL_OTP_RESERVED_DAILY: ${EMAIL_OTP_RESERVED_DAILY:-100}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USE_TLS: ${SMTP_USE_TLS:-true}
-      SMTP_USE_SSL: ${SMTP_USE_SSL:-false}
-      SMTP_FROM: ${SMTP_FROM:-no-reply@loyaltyflow.local}
-      SMTP_FROM_NAME: ${SMTP_FROM_NAME:-LoyaltyFlow}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
       WALLET_PASSES_ENABLED: ${WALLET_PASSES_ENABLED:-false}
     ports:
       - "5000:5000"
@@ -117,18 +103,7 @@ services:
       TWILIO_FROM_NUMBER: ${TWILIO_FROM_NUMBER:-}
       SMS_WEBHOOK_URL: ${SMS_WEBHOOK_URL:-}
       SMS_WEBHOOK_TOKEN: ${SMS_WEBHOOK_TOKEN:-}
-      EMAIL_PROVIDER: ${EMAIL_PROVIDER:-}
-      BREVO_API_KEY: ${BREVO_API_KEY:-}
-      BREVO_API_URL: ${BREVO_API_URL:-https://api.brevo.com/v3/smtp/email}
-      EMAIL_FROM: ${EMAIL_FROM:-no-reply@loyaltyflow.local}
-      EMAIL_FROM_NAME: ${EMAIL_FROM_NAME:-LoyaltyFlow}
-      EMAIL_DAILY_GLOBAL_LIMIT: ${EMAIL_DAILY_GLOBAL_LIMIT:-300}
-      EMAIL_OTP_RESERVED_DAILY: ${EMAIL_OTP_RESERVED_DAILY:-100}
-      SMTP_HOST: ${SMTP_HOST:-}
-      SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_FROM: ${SMTP_FROM:-no-reply@loyaltyflow.local}
-      SMTP_USER: ${SMTP_USER:-}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      # Email/Brevo/SMTP settings come from ./backend/.env (env_file) so blank defaults never override them.
     depends_on:
       api:
         condition: service_healthy

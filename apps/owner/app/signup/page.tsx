@@ -1,22 +1,29 @@
 "use client";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch } from "../../lib/api";
 import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
 
 export default function SignupPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [configError, setConfigError] = useState("");
   const [lat, setLat] = useState("");
   const [lng, setLng] = useState("");
   const [locNote, setLocNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
-  useEffect(() => {
+  const loadConfig = useCallback(() => {
+    setConfigError("");
+    setAllowed(null);
     ownerFetch<{ public_signup_enabled: boolean }>("/api/auth/config", { skipRefresh: true })
-      .then((c) => setAllowed(c.public_signup_enabled))
-      .catch(() => setAllowed(false));
+      .then((c) => setAllowed(Boolean(c.public_signup_enabled)))
+      .catch(() => setConfigError("Cannot reach the server right now. Please try again in a moment."));
   }, []);
+
+  useEffect(() => {
+    loadConfig();
+  }, [loadConfig]);
 
   function detectLocation() {
     if (!navigator.geolocation) {
@@ -73,7 +80,17 @@ export default function SignupPage() {
         Register your <em>salon.</em>
       </h1>
       <p className="subtitle">Get your own rotating QR, menu, rewards, and customer dashboard.</p>
-      {allowed === false && (
+      {configError && (
+        <div className="panel">
+          <p className="toast error" role="alert" style={{ marginTop: 0 }}>
+            {configError}
+          </p>
+          <button type="button" className="button secondary lg" onClick={loadConfig}>
+            Try again
+          </button>
+        </div>
+      )}
+      {allowed === false && !configError && (
         <p className="toast error" role="alert">
           Public salon registration is disabled on this server. Ask a platform administrator to provision your salon.
         </p>
@@ -83,7 +100,7 @@ export default function SignupPage() {
           {error}
         </p>
       )}
-      {allowed !== false && (
+      {allowed !== false && !configError && (
         <form className="panel" onSubmit={submit}>
           <label htmlFor="s-name">
             Salon name

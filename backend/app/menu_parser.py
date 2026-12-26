@@ -1,16 +1,21 @@
 """Menu photo sanitization and conversion into structured LoyaltyFlow template services."""
 import base64
 import json
+import logging
 import os
 import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import urllib.error
 import urllib.request
 from io import BytesIO
 from PIL import Image, ImageOps, UnidentifiedImageError
 from .models import SERVICE_CATEGORIES
+
+logger = logging.getLogger(__name__)
+_tls = threading.local()
 
 MAX_PHOTO_BYTES = 5 * 1024 * 1024  # 5 MiB upload cap
 ALLOWED_FORMATS = frozenset({"JPEG", "PNG", "WEBP"})
@@ -242,8 +247,10 @@ def parse_menu_text(raw_text: str) -> list[dict]:
 
 def extract_text_with_tesseract(jpeg_bytes: bytes) -> str | None:
     """Run local tesseract OCR binary if installed (shell=False, bounded timeout)."""
+    _tls.last_ocr_error = None
     exe = shutil.which("tesseract")
     if not exe:
+        _tls.last_ocr_error = "Tesseract OCR is not installed on this server"
         return None
     tmp_path = None
     try:
@@ -254,13 +261,26 @@ def extract_text_with_tesseract(jpeg_bytes: bytes) -> str | None:
             [exe, tmp_path, "stdout", "--psm", "6"],
             capture_output=True,
             text=True,
-            timeout=25,
+            timeout=40,
             check=False,
         )
         if proc.returncode != 0:
+            err = (proc.stderr or "").strip().splitlines()
+            _tls.last_ocr_error = f"Tesseract failed (exit {proc.returncode}: {err[-1][:120] if err else 'unknown'})"
+            logger.warning("tesseract_ocr_failed", extra={"fields": {"exit_code": proc.returncode}})
             return None
-        return (proc.stdout or "").strip() or None
-    except (OSError, subprocess.SubprocessError):
+        out = (proc.stdout or "").strip()
+        if not out:
+            _tls.last_ocr_error = "Tesseract OCR ran but found no readable text in this photo"
+            return None
+        return out
+    except subprocess.TimeoutExpired:
+        _tls.last_ocr_error = "Tesseract OCR timed out on this server"
+        logger.warning("tesseract_ocr_timeout")
+        return None
+    except (OSError, subprocess.SubprocessError) as exc:
+        _tls.last_ocr_error = f"Tesseract OCR error ({exc.__class__.__name__})"
+        logger.warning("tesseract_ocr_error", extra={"fields": {"error": exc.__class__.__name__}})
         return None
     finally:
         if tmp_path and os.path.exists(tmp_path):
@@ -270,9 +290,28 @@ def extract_text_with_tesseract(jpeg_bytes: bytes) -> str | None:
                 pass
 
 
+def _strip_json_fences(raw: str) -> str:
+    s = (raw or "").strip()
+    if s.startswith("```"):
+        s = re.sub(r"^```(?:json)?\s*", "", s, flags=re.IGNORECASE)
+        s = re.sub(r"\s*```$", "", s)
+    return s.strip()
+
+
+def _extract_gemini_text(body: dict) -> str:
+    parts = body["candidates"][0]["content"]["parts"]
+    # Skip Gemini 2.5 thinking parts when selecting the JSON payload text.
+    texts = [p.get("text", "") for p in parts if isinstance(p, dict) and not p.get("thought") and p.get("text")]
+    if not texts:
+        texts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
+    return _strip_json_fences("\n".join(texts))
+
+
 def extract_menu_with_gemini(jpeg_bytes: bytes, api_key: str, model: str = "gemini-2.5-flash") -> list[dict] | None:
     """Extract structured salon menu items from a JPEG photo using Gemini Vision REST API."""
+    _tls.last_gemini_error = None
     if not api_key:
+        _tls.last_gemini_error = "GEMINI_API_KEY is not set"
         return None
     categories_list = ", ".join(f'"{c}"' for c in SERVICE_CATEGORIES)
     prompt = (
@@ -301,15 +340,21 @@ def extract_menu_with_gemini(jpeg_bytes: bytes, api_key: str, model: str = "gemi
             "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
         }
     ).encode("utf-8")
-    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={api_key}"
-    req = urllib.request.Request(url, data=payload, method="POST", headers={"Content-Type": "application/json"})
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    req = urllib.request.Request(
+        url,
+        data=payload,
+        method="POST",
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
+    )
     try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
+        with urllib.request.urlopen(req, timeout=35) as resp:
             body = json.loads(resp.read().decode("utf-8"))
-        text = body["candidates"][0]["content"]["parts"][0]["text"]
+        text = _extract_gemini_text(body)
         parsed = json.loads(text)
         raw_items = parsed.get("services") if isinstance(parsed, dict) else parsed
         if not isinstance(raw_items, list):
+            _tls.last_gemini_error = "Gemini returned an unexpected JSON shape"
             return None
         out = []
         seen: set[str] = set()
@@ -321,12 +366,30 @@ def extract_menu_with_gemini(jpeg_bytes: bytes, api_key: str, model: str = "gemi
                 seen.add(draft["name"].lower())
                 out.append(draft)
         return out
-    except (urllib.error.URLError, KeyError, IndexError, ValueError, OSError):
+    except urllib.error.HTTPError as exc:
+        raw_err = exc.read().decode("utf-8", errors="replace")[:400]
+        detail = raw_err[:140]
+        try:
+            j = json.loads(raw_err)
+            if isinstance(j, dict) and isinstance(j.get("error"), dict) and j["error"].get("message"):
+                detail = str(j["error"]["message"])[:140]
+        except ValueError:
+            pass
+        detail = detail.replace(api_key, "<REDACTED>")
+        _tls.last_gemini_error = f"Gemini HTTP {exc.code}: {detail}"
+        logger.warning("gemini_menu_extract_failed", extra={"fields": {"status": exc.code, "model": model, "error": detail}})
+        return None
+    except (urllib.error.URLError, KeyError, IndexError, ValueError, OSError) as exc:
+        detail = str(exc).replace(api_key, "<REDACTED>")[:140]
+        _tls.last_gemini_error = f"Gemini error ({exc.__class__.__name__}: {detail})"
+        logger.warning("gemini_menu_extract_failed", extra={"fields": {"model": model, "error": detail}})
         return None
 
 
 def extract_services_from_photo(jpeg_bytes: bytes, cfg) -> dict:
     """Try Gemini Vision first (when key configured), then local Tesseract OCR, else manual paste fallback."""
+    _tls.last_gemini_error = None
+    _tls.last_ocr_error = None
     api_key = str(cfg.get("GEMINI_API_KEY") or "").strip()
     model = str(cfg.get("GEMINI_MODEL") or "gemini-2.5-flash").strip()
     if api_key:
@@ -354,12 +417,22 @@ def extract_services_from_photo(jpeg_bytes: bytes, cfg) -> dict:
                 ),
             }
 
+    reasons = []
+    if api_key and getattr(_tls, "last_gemini_error", None):
+        reasons.append(_tls.last_gemini_error)
+    elif not api_key:
+        reasons.append("GEMINI_API_KEY is not set")
+    if cfg.get("MENU_OCR_ENABLED", True):
+        reasons.append(getattr(_tls, "last_ocr_error", None) or "Tesseract OCR returned no text")
+    else:
+        reasons.append("MENU_OCR_ENABLED is false")
+
     return {
         "extractor": "none",
         "extracted_text": None,
         "services": [],
         "message": (
-            "Photo saved. Automatic extraction isn't active on this server — set GEMINI_API_KEY or install Tesseract OCR, "
-            "or paste menu text below to convert into your template."
+            f"Photo saved. Automatic extraction did not succeed ({'; '.join(reasons)}). "
+            "You can also paste menu text below to convert into your template."
         ),
     }

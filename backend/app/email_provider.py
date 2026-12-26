@@ -178,13 +178,19 @@ class UnconfiguredEmailProvider(EmailProvider):
         return EmailSendResult(ok=False, provider=self.name, error="Email provider is not configured")
 
 
+def _is_real_sender(sender: str) -> bool:
+    s = (sender or "").strip().lower()
+    return bool(s and "@" in s and not s.endswith(".local"))
+
+
 def resolve_provider_name(cfg) -> str:
     explicit = str(cfg.get("EMAIL_PROVIDER") or "").strip().lower()
     if explicit:
         return explicit
-    if cfg.get("BREVO_API_KEY"):
+    sender = email_sender_address(cfg)
+    if cfg.get("BREVO_API_KEY") and _is_real_sender(sender):
         return "brevo"
-    if cfg.get("SMTP_HOST"):
+    if cfg.get("SMTP_HOST") and _is_real_sender(sender):
         return "smtp"
     if cfg.get("ENV") == "production":
         return "brevo"
@@ -203,9 +209,9 @@ def email_provider_status(cfg) -> dict:
     name = resolve_provider_name(cfg)
     sender = email_sender_address(cfg)
     if name == "brevo":
-        configured = bool(cfg.get("BREVO_API_KEY") and sender and sender != "no-reply@loyaltyflow.local")
+        configured = bool(cfg.get("BREVO_API_KEY") and _is_real_sender(sender))
     elif name == "smtp":
-        configured = bool(cfg.get("SMTP_HOST") and sender)
+        configured = bool(cfg.get("SMTP_HOST") and _is_real_sender(sender))
     elif name == "dev":
         configured = cfg.get("ENV") == "development" or bool(cfg.get("TESTING"))
     else:
