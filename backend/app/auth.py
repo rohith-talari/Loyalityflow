@@ -67,8 +67,14 @@ def validate_timezone(tz_name: str) -> bool:
         return False
 
 
-def _issue_access_jwt(staff: Staff) -> str:
+def _issue_access_jwt(
+    staff: Staff,
+    *,
+    remember_me: bool = False,
+    last_verified_at: datetime | None = None,
+) -> str:
     now = datetime.now(timezone.utc)
+    lv = int((last_verified_at or now).timestamp())
     ttl = current_app.config["JWT_ACCESS_TTL_SECONDS"]
     payload = {
         "iss": current_app.config["JWT_ISSUER"],
@@ -77,6 +83,8 @@ def _issue_access_jwt(staff: Staff) -> str:
         "salon_id": str(staff.salon_id) if staff.salon_id else None,
         "role": staff.role,
         "typ": "access",
+        "rm": bool(remember_me),
+        "lv": lv,
         "jti": uuid.uuid4().hex,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(seconds=ttl)).timestamp()),
@@ -84,9 +92,20 @@ def _issue_access_jwt(staff: Staff) -> str:
     return jwt.encode(payload, current_app.config["JWT_SECRET_KEY"], algorithm="HS256")
 
 
-def _issue_refresh_jwt(staff: Staff, family_id: uuid.UUID | None = None) -> tuple[str, str]:
+def _issue_refresh_jwt(
+    staff: Staff,
+    family_id: uuid.UUID | None = None,
+    *,
+    remember_me: bool = False,
+    last_verified_at: datetime | None = None,
+) -> tuple[str, str]:
     now = utcnow()
-    ttl = current_app.config["JWT_REFRESH_TTL_SECONDS"]
+    lv = last_verified_at or now
+    ttl = (
+        current_app.config["OWNER_REMEMBER_TTL_SECONDS"]
+        if remember_me
+        else current_app.config["JWT_REFRESH_TTL_SECONDS"]
+    )
     jti = uuid.uuid4().hex
     fam = family_id or uuid.uuid4()
     exp = now + timedelta(seconds=ttl)
@@ -97,6 +116,8 @@ def _issue_refresh_jwt(staff: Staff, family_id: uuid.UUID | None = None) -> tupl
         "salon_id": str(staff.salon_id) if staff.salon_id else None,
         "role": staff.role,
         "typ": "refresh",
+        "rm": bool(remember_me),
+        "lv": int(lv.timestamp()),
         "jti": jti,
         "fam": str(fam),
         "iat": int(now.timestamp()),
@@ -117,6 +138,17 @@ def _issue_refresh_jwt(staff: Staff, family_id: uuid.UUID | None = None) -> tupl
     return raw, jti
 
 
+def _reverify_meta(remember_me: bool, last_verified_at: datetime) -> dict:
+    lv_utc = last_verified_at if last_verified_at.tzinfo else last_verified_at.replace(tzinfo=timezone.utc)
+    lv_utc = lv_utc.replace(microsecond=0)
+    due = lv_utc + timedelta(seconds=current_app.config["OWNER_REVERIFY_SECONDS"])
+    return {
+        "remember_me": bool(remember_me),
+        "last_verified_at": lv_utc.isoformat(),
+        "reverify_due_at": due.isoformat(),
+    }
+
+
 def _decode_jwt(raw: str, expected_type: str) -> dict | None:
     try:
         payload = jwt.decode(
@@ -133,13 +165,21 @@ def _decode_jwt(raw: str, expected_type: str) -> dict | None:
         return None
 
 
-def _set_auth_cookies(response, access_jwt: str, refresh_jwt: str, csrf_token: str) -> None:
+def _set_auth_cookies(
+    response,
+    access_jwt: str,
+    refresh_jwt: str,
+    csrf_token: str,
+    *,
+    remember_me: bool = False,
+) -> None:
     cfg = current_app.config
     common = {
         "secure": cfg["COOKIE_SECURE"],
         "samesite": cfg["COOKIE_SAMESITE"],
         "domain": cfg["COOKIE_DOMAIN"],
     }
+    persistent_max_age = cfg["OWNER_REMEMBER_TTL_SECONDS"] if remember_me else None
     response.set_cookie(
         cfg["JWT_ACCESS_COOKIE_NAME"],
         access_jwt,
@@ -151,7 +191,7 @@ def _set_auth_cookies(response, access_jwt: str, refresh_jwt: str, csrf_token: s
     response.set_cookie(
         cfg["JWT_REFRESH_COOKIE_NAME"],
         refresh_jwt,
-        max_age=cfg["JWT_REFRESH_TTL_SECONDS"],
+        max_age=persistent_max_age,
         httponly=True,
         path="/api/auth",
         **common,
@@ -159,7 +199,7 @@ def _set_auth_cookies(response, access_jwt: str, refresh_jwt: str, csrf_token: s
     response.set_cookie(
         cfg["CSRF_COOKIE_NAME"],
         csrf_token,
-        max_age=cfg["JWT_REFRESH_TTL_SECONDS"],
+        max_age=persistent_max_age,
         httponly=False,
         path="/",
         **common,
@@ -247,9 +287,12 @@ def _session_response(
     family_id: uuid.UUID | None = None,
     status: int = 200,
     extra: dict | None = None,
+    remember_me: bool = False,
+    last_verified_at: datetime | None = None,
 ):
-    access_jwt = _issue_access_jwt(staff)
-    refresh_jwt, _ = _issue_refresh_jwt(staff, family_id=family_id)
+    lv = last_verified_at or utcnow()
+    access_jwt = _issue_access_jwt(staff, remember_me=remember_me, last_verified_at=lv)
+    refresh_jwt, _ = _issue_refresh_jwt(staff, family_id=family_id, remember_me=remember_me, last_verified_at=lv)
     csrf_token = new_token(18)
     db.session.commit()
     user = _user_summary(staff)
@@ -263,11 +306,12 @@ def _session_response(
         "email_verified": user["email_verified"],
         "needs_email_verification": user["needs_email_verification"],
         "user": user,
+        **_reverify_meta(remember_me, lv),
     }
     if extra:
         body.update(extra)
     resp = make_response(jsonify(body), status)
-    _set_auth_cookies(resp, access_jwt, refresh_jwt, csrf_token)
+    _set_auth_cookies(resp, access_jwt, refresh_jwt, csrf_token, remember_me=remember_me)
     return resp
 
 
@@ -316,6 +360,15 @@ def current_staff(*, enforce_csrf: bool = True) -> Staff | None:
     payload = _decode_jwt(raw, "access")
     if not payload or payload.get("role") == "customer":
         return None
+    if payload.get("rm") and payload.get("lv") is not None:
+        try:
+            lv_ts = int(payload["lv"])
+            if int(utcnow().timestamp()) - lv_ts >= current_app.config["OWNER_REVERIFY_SECONDS"]:
+                g.auth_error = "For security, please sign in again to verify your account (every 10 days)."
+                g.auth_error_code = "reverify_required"
+                return None
+        except (ValueError, TypeError):
+            return None
     try:
         staff_uuid = uuid.UUID(payload["sub"])
     except (KeyError, ValueError, TypeError):
@@ -618,6 +671,155 @@ def owner_email_verify_code():
     )
 
 
+@auth.post("/api/auth/password/forgot/request-code")
+@rate_limit(10, 900, prefix="owner_pw_forgot_ip")
+def owner_password_forgot_request_code():
+    """Send a 6-digit password reset code to an active salon owner/staff email (anti-enumeration)."""
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email") or "").strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1] or len(email) > 255:
+        return fail("Enter a valid email address")
+
+    ttl = current_app.config["CUSTOMER_OTP_TTL_SECONDS"]
+    resend_secs = current_app.config["CUSTOMER_OTP_RESEND_SECONDS"]
+    redis_client = current_app.extensions["redis"]
+    resend_key = f"owner_pw_reset_resend:{email}"
+    if redis_client.get(resend_key):
+        return fail(f"Please wait {resend_secs} seconds before requesting another code.", 429)
+    ok, _, _ = check_rate_limit(f"owner_pw_reset_req:{email}", limit=5, window_seconds=900)
+    if not ok:
+        return fail("Too many reset requests. Try again in 15 minutes.", 429)
+    redis_client.set(resend_key, "1", ex=resend_secs)
+
+    login_info = lookup_staff_login(email)
+    if login_info and login_info["is_active"] and login_info["salon_id"] is not None:
+        salon_id = login_info["salon_id"]
+        staff_id = login_info["staff_id"]
+        set_tenant_context(salon_id)
+        salon = db.session.get(Salon, salon_id)
+        if salon and salon.is_active:
+            now = utcnow()
+            OwnerEmailCode.query.filter(
+                OwnerEmailCode.salon_id == salon.id,
+                OwnerEmailCode.staff_id == staff_id,
+                OwnerEmailCode.consumed_at.is_(None),
+            ).update({"consumed_at": now}, synchronize_session=False)
+            code = new_otp_code(6)
+            db.session.add(
+                OwnerEmailCode(
+                    salon_id=salon.id,
+                    staff_id=staff_id,
+                    email=email,
+                    # Domain-separated hash prevents cross-purpose replay with salon email verification codes.
+                    code_hash=otp_hash(f"reset:{code}", current_app.config["SECRET_KEY"]),
+                    attempts=0,
+                    expires_at=now + timedelta(seconds=ttl),
+                    created_at=now,
+                )
+            )
+            record_audit(
+                "auth.password_reset.requested",
+                salon_id=salon.id,
+                actor_staff_id=staff_id,
+                actor_type="staff",
+                entity_type="staff",
+                entity_id=staff_id,
+                metadata={"email_masked": _mask_email(email)},
+            )
+            db.session.commit()
+            delivered = send_otp_email(
+                to=email,
+                code=code,
+                salon_name=salon.name,
+                purpose="reset_password",
+                ttl_minutes=max(1, ttl // 60),
+            )
+            if not delivered:
+                return fail("Email delivery is not configured on this server yet.", 503)
+
+    return jsonify(
+        {
+            "status": "code_sent",
+            "email_masked": _mask_email(email),
+            "expires_in_seconds": ttl,
+            "resend_after_seconds": resend_secs,
+        }
+    )
+
+
+@auth.post("/api/auth/password/forgot/reset")
+@rate_limit(20, 900, prefix="owner_pw_reset_ip")
+def owner_password_forgot_reset():
+    """Verify the 6-digit password reset code, update password, and revoke all existing sessions."""
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email") or "").strip().lower()
+    code = str(data.get("code") or "").strip()
+    new_password = str(data.get("new_password") or "")
+
+    if "@" not in email or "." not in email.split("@")[-1] or len(email) > 255:
+        return fail("Enter a valid email address")
+    if not code.isdigit() or len(code) != 6:
+        return fail("Enter the 6-digit verification code")
+    if not 10 <= len(new_password) <= 128:
+        return fail("New password must be 10-128 characters")
+
+    login_info = lookup_staff_login(email)
+    if not login_info or not login_info["is_active"] or login_info["salon_id"] is None:
+        return fail("Verification code expired or incorrect.", 401)
+
+    salon_id = login_info["salon_id"]
+    staff_id = login_info["staff_id"]
+    set_tenant_context(salon_id)
+
+    row = (
+        OwnerEmailCode.query.filter(
+            OwnerEmailCode.salon_id == salon_id,
+            OwnerEmailCode.staff_id == staff_id,
+            OwnerEmailCode.email == email,
+            OwnerEmailCode.consumed_at.is_(None),
+        )
+        .order_by(OwnerEmailCode.created_at.desc())
+        .with_for_update()
+        .first()
+    )
+    now = utcnow()
+    if not row or row.expires_at <= now:
+        db.session.rollback()
+        return fail("Verification code expired or not found. Request a new code.", 401)
+
+    max_attempts = current_app.config["CUSTOMER_OTP_MAX_ATTEMPTS"]
+    if row.attempts >= max_attempts:
+        row.consumed_at = now
+        db.session.commit()
+        return fail("Too many incorrect attempts. Request a new code.", 429)
+
+    expected = otp_hash(f"reset:{code}", current_app.config["SECRET_KEY"])
+    if not constant_time_equal(row.code_hash, expected):
+        row.attempts += 1
+        if row.attempts >= max_attempts:
+            row.consumed_at = now
+        db.session.commit()
+        if row.attempts >= max_attempts:
+            return fail("Too many incorrect attempts. Request a new code.", 429)
+        remaining = max_attempts - row.attempts
+        return fail(f"Incorrect code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.", 401)
+
+    row.consumed_at = now
+    update_staff_password(staff_id=staff_id, password_hash_val=hash_password(new_password), now=now)
+    current_app.extensions["redis"].delete(f"login_fail:{email}")
+    record_audit(
+        "auth.password_reset.completed",
+        salon_id=salon_id,
+        actor_staff_id=staff_id,
+        actor_type="staff",
+        entity_type="staff",
+        entity_id=staff_id,
+        metadata={"email_masked": _mask_email(email)},
+    )
+    db.session.commit()
+    return jsonify({"ok": True, "status": "password_reset"})
+
+
 @auth.post("/api/auth/login")
 @rate_limit(20, 900, prefix="auth_login_ip")
 def login():
@@ -675,6 +877,7 @@ def login():
     if needs_rehash:
         update_staff_password(staff_id=staff.id, password_hash_val=hash_password(password), now=utcnow())
     redis_client.delete(lock_key)
+    remember_me = data.get("remember_me") is True
     record_audit(
         "auth.login.succeeded",
         salon_id=staff.salon_id,
@@ -682,9 +885,9 @@ def login():
         actor_type="staff",
         entity_type="staff",
         entity_id=staff.id,
-        metadata={"role": staff.role},
+        metadata={"role": staff.role, "remember_me": remember_me},
     )
-    return _session_response(staff)
+    return _session_response(staff, remember_me=remember_me, last_verified_at=utcnow())
 
 
 @auth.post("/api/auth/refresh")
@@ -740,8 +943,48 @@ def refresh():
         _clear_auth_cookies(resp)
         return resp
 
-    new_access = _issue_access_jwt(staff)
-    new_refresh, new_jti = _issue_refresh_jwt(staff, family_id=row["family_id"])
+    remember_me = bool(payload.get("rm", False))
+    raw_lv = payload.get("lv")
+    if raw_lv is not None:
+        try:
+            lv_dt = datetime.fromtimestamp(int(raw_lv), tz=timezone.utc)
+        except (ValueError, TypeError, OSError):
+            lv_dt = now
+    else:
+        lv_dt = now
+
+    if remember_me and (int(now.timestamp()) - int(lv_dt.timestamp())) >= current_app.config["OWNER_REVERIFY_SECONDS"]:
+        rotate_or_revoke_staff_refresh(
+            token_id=row["id"],
+            family_id=row["family_id"],
+            now=now,
+            revoke_family=True,
+        )
+        record_audit(
+            "auth.reverify.required",
+            salon_id=staff.salon_id,
+            actor_staff_id=staff.id,
+            actor_type="staff",
+            entity_type="staff",
+            entity_id=staff.id,
+        )
+        db.session.commit()
+        resp = make_response(
+            jsonify(
+                {
+                    "error": "For security, please sign in again to verify your account (required every 10 days).",
+                    "code": "reverify_required",
+                }
+            ),
+            401,
+        )
+        _clear_auth_cookies(resp)
+        return resp
+
+    new_access = _issue_access_jwt(staff, remember_me=remember_me, last_verified_at=lv_dt)
+    new_refresh, new_jti = _issue_refresh_jwt(
+        staff, family_id=row["family_id"], remember_me=remember_me, last_verified_at=lv_dt
+    )
     csrf_token = new_token(18)
     rotate_or_revoke_staff_refresh(
         token_id=row["id"],
@@ -769,10 +1012,11 @@ def refresh():
                 "salon_id": str(staff.salon_id) if staff.salon_id else None,
                 "role": staff.role,
                 "user": _user_summary(staff),
+                **_reverify_meta(remember_me, lv_dt),
             }
         )
     )
-    _set_auth_cookies(resp, new_access, new_refresh, csrf_token)
+    _set_auth_cookies(resp, new_access, new_refresh, csrf_token, remember_me=remember_me)
     return resp
 
 

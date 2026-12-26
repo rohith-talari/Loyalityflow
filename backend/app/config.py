@@ -35,7 +35,9 @@ class Config:
     JWT_ISSUER = os.environ.get("JWT_ISSUER", "loyaltyflow-api")
     JWT_AUDIENCE = os.environ.get("JWT_AUDIENCE", "loyaltyflow-staff")
     JWT_ACCESS_TTL_SECONDS = _int("JWT_ACCESS_TTL_SECONDS", 900)  # 15 minutes
-    JWT_REFRESH_TTL_SECONDS = _int("JWT_REFRESH_TTL_SECONDS", 604800)  # 7 days
+    JWT_REFRESH_TTL_SECONDS = _int("JWT_REFRESH_TTL_SECONDS", 604800)  # 7 days (standard login)
+    OWNER_REMEMBER_TTL_SECONDS = _int("OWNER_REMEMBER_TTL_SECONDS", 365 * 86400)  # 1 year until logout
+    OWNER_REVERIFY_SECONDS = _int("OWNER_REVERIFY_SECONDS", 10 * 86400)  # Re-verify every 10 days
     JWT_ACCESS_COOKIE_NAME = os.environ.get("JWT_ACCESS_COOKIE_NAME", "lf_access")
     JWT_REFRESH_COOKIE_NAME = os.environ.get("JWT_REFRESH_COOKIE_NAME", "lf_refresh")
     CSRF_COOKIE_NAME = os.environ.get("CSRF_COOKIE_NAME", "lf_csrf")

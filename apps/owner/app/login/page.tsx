@@ -1,18 +1,34 @@
 "use client";
-import { FormEvent, useState } from "react";
+import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch } from "../../lib/api";
 import { OwnerShell } from "../../lib/ui";
 
 export default function LoginPage() {
+  const [rememberMe, setRememberMe] = useState(true);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    const reason = new URLSearchParams(window.location.search).get("reason");
+    if (reason === "reverify") {
+      setNotice("Your 10-day security check is due. Sign in to stay logged in for another 10 days.");
+    } else if (reason === "reset") {
+      setNotice("Password updated. Sign in with your new password.");
+    }
+  }, []);
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
     setError("");
-    const body = Object.fromEntries(new FormData(e.currentTarget));
+    const f = new FormData(e.currentTarget);
+    const body = {
+      email: f.get("email"),
+      password: f.get("password"),
+      remember_me: rememberMe,
+    };
     try {
       const d = await ownerFetch<{ salon_id: string | null }>("/api/auth/login", { skipRefresh: true, body });
       const nextParam = new URLSearchParams(window.location.search).get("next");
@@ -37,6 +53,11 @@ export default function LoginPage() {
       </h1>
       <p className="subtitle">Protected with HttpOnly JWT cookies, rotating refresh tokens, and CSRF validation.</p>
 
+      {notice && (
+        <p className="toast ok" role="status">
+          {notice}
+        </p>
+      )}
       {error && (
         <p className="toast error" role="alert">
           {error}
@@ -49,7 +70,12 @@ export default function LoginPage() {
           <input id="o-email" className="field" name="email" type="email" required autoComplete="email" />
         </label>
         <label htmlFor="o-pass">
-          Password
+          <span className="row between" style={{ marginBottom: 4 }}>
+            <span>Password</span>
+            <Link href="/forgot-password" className="small" style={{ textTransform: "none", letterSpacing: 0 }}>
+              Forgot password?
+            </Link>
+          </span>
           <input
             id="o-pass"
             className="field"
@@ -59,6 +85,16 @@ export default function LoginPage() {
             required
             autoComplete="current-password"
           />
+        </label>
+        <label className="check" style={{ margin: "6px 0 14px" }}>
+          <input
+            type="checkbox"
+            checked={rememberMe}
+            onChange={(e) => setRememberMe(e.target.checked)}
+          />
+          <span>
+            Remember me — stay signed in on this device until I log out (re-verify every 10 days).
+          </span>
         </label>
         <button className="button lg" disabled={busy}>
           {busy ? "Signing in…" : "Sign in"}

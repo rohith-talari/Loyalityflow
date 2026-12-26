@@ -79,6 +79,7 @@ def send_otp_email(*, to: str, code: str, salon_name: str, purpose: str, ttl_min
         "signup": "finish creating your account",
         "claim": "claim your stamp card",
         "verify_salon": "verify your salon email address",
+        "reset_password": "reset your password",
         "login": "sign in",
     }.get(purpose, "sign in")
     sender = email_sender_address(cfg) or "no-reply@loyaltyflow.local"

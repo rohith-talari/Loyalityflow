@@ -31,7 +31,17 @@ async function tryRefreshOwner(): Promise<boolean> {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({}),
     })
-      .then((r) => r.ok)
+      .then(async (r) => {
+        if (r.ok) return true;
+        try {
+          const data = (await r.json()) as { code?: string };
+          if (data.code === "reverify_required" && typeof window !== "undefined") {
+            const next = encodeURIComponent(window.location.pathname + window.location.search);
+            window.location.href = `/login?reason=reverify&next=${next}`;
+          }
+        } catch {}
+        return false;
+      })
       .catch(() => false)
       .finally(() => {
         inFlightRefresh = null;
