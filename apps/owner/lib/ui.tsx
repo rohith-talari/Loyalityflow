@@ -46,6 +46,16 @@ export function OwnerShell({
       ),
     },
     {
+      href: `/services${q}`,
+      label: "Menu",
+      match: pathname === "/services",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <path d="M4 6h16M4 12h16M4 18h10" />
+        </svg>
+      ),
+    },
+    {
       href: `/display${q}`,
       label: "QR",
       match: pathname === "/display",

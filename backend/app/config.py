@@ -109,7 +109,16 @@ class Config:
         max(SALON_QR_TTL_MINUTES * 60 * 2, 3600),
     )
 
-    # SMTP mailer
+    # Email provider interface (Brevo HTTPS API primary, SMTP optional, dev-log strictly local dev)
+    EMAIL_PROVIDER = os.environ.get("EMAIL_PROVIDER", "").strip().lower()
+    BREVO_API_KEY = os.environ.get("BREVO_API_KEY", "").strip()
+    BREVO_API_URL = os.environ.get("BREVO_API_URL", "https://api.brevo.com/v3/smtp/email").strip()
+    EMAIL_FROM = os.environ.get("EMAIL_FROM", os.environ.get("SMTP_FROM", "no-reply@loyaltyflow.local")).strip()
+    EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", os.environ.get("SMTP_FROM_NAME", "LoyaltyFlow")).strip()
+    EMAIL_DAILY_GLOBAL_LIMIT = _int("EMAIL_DAILY_GLOBAL_LIMIT", 300)
+    EMAIL_OTP_RESERVED_DAILY = _int("EMAIL_OTP_RESERVED_DAILY", 100)
+
+    # Optional SMTP fallback settings
     SMTP_HOST = os.environ.get("SMTP_HOST", "")
     SMTP_PORT = _int("SMTP_PORT", 587)
     SMTP_USE_TLS = _bool("SMTP_USE_TLS", True)
@@ -118,6 +127,19 @@ class Config:
     SMTP_FROM_NAME = os.environ.get("SMTP_FROM_NAME", "LoyaltyFlow")
     SMTP_USER = os.environ.get("SMTP_USER", "")
     SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
+
+    # SMS delivery (Twilio REST API or generic webhook; optional dev console logging)
+    TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
+    TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
+    TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER", "")
+    SMS_WEBHOOK_URL = os.environ.get("SMS_WEBHOOK_URL", "")
+    SMS_WEBHOOK_TOKEN = os.environ.get("SMS_WEBHOOK_TOKEN", "")
+    DEV_LOG_SMS = _bool("DEV_LOG_SMS", False)
+
+    # Menu photo -> structured template extraction (Gemini Vision if key set; Tesseract OCR fallback)
+    GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
+    GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-2.5-flash")
+    MENU_OCR_ENABLED = _bool("MENU_OCR_ENABLED", True)
 
     # Inbound STOP / opt-out webhook HMAC-SHA256 verification secret
     OPT_OUT_WEBHOOK_SECRET = os.environ.get("OPT_OUT_WEBHOOK_SECRET", "")
@@ -143,7 +165,7 @@ class Config:
     # Logging & reverse proxy
     LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
     TRUST_PROXY_COUNT = _int("TRUST_PROXY_COUNT", 0)
-    MAX_CONTENT_LENGTH = 1 * 1024 * 1024  # 1 MiB request body cap
+    MAX_CONTENT_LENGTH = 8 * 1024 * 1024  # 8 MiB request body cap (menu photo uploads capped at 5 MiB)
 
     @classmethod
     def validate_for_runtime(cls, app_config) -> None:
@@ -167,3 +189,17 @@ class Config:
             cust_host = (urlparse(cust_url).hostname or "").lower()
             if cust_host in {"localhost", "127.0.0.1", "::1"}:
                 raise RuntimeError("PUBLIC_CUSTOMER_BASE_URL must not point to localhost in production")
+            if app_config.get("DEV_LOG_OTP"):
+                raise RuntimeError("DEV_LOG_OTP must be false in production")
+            provider = str(app_config.get("EMAIL_PROVIDER") or "").strip().lower()
+            if not provider:
+                provider = "brevo" if app_config.get("BREVO_API_KEY") or not app_config.get("SMTP_HOST") else "smtp"
+            sender = str(app_config.get("EMAIL_FROM") or app_config.get("SMTP_FROM") or "").strip()
+            if provider == "dev":
+                raise RuntimeError("EMAIL_PROVIDER=dev is forbidden in production")
+            if not sender or sender.endswith(".local"):
+                raise RuntimeError("EMAIL_FROM must be set to a verified sender address in production")
+            if provider == "brevo" and not str(app_config.get("BREVO_API_KEY") or "").strip():
+                raise RuntimeError("BREVO_API_KEY must be set in production when EMAIL_PROVIDER=brevo")
+            if provider == "smtp" and not str(app_config.get("SMTP_HOST") or "").strip():
+                raise RuntimeError("SMTP_HOST must be set in production when EMAIL_PROVIDER=smtp")

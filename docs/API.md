@@ -22,6 +22,14 @@ Error responses return `{ "error": string, "code"?: string }` plus `X-Request-Id
 - `GET/POST /api/unsubscribe?token=<signed>` → email opt-out
 - `POST /api/webhooks/opt-out` → HMAC-SHA256 verified `STOP` webhook (`X-LoyaltyFlow-Signature`)
 
+## Service Menu
+- `GET /api/public/salons/:salonId/menu` → active services (`price_minor` in paise), loyalty reward summary, latest public `updates`, and public `photos`
+- `GET /api/public/salons/:salonId/menu-photos/:photoId` → sanitized JPEG menu photo when `show_on_menu=true`
+- `GET /api/salons/:salonId/services` (any staff); `POST` to add, `PATCH .../:serviceId` to edit, `POST .../services/preset` to load samples, `POST .../services/import-photo` to convert menu photo (Gemini Vision / Tesseract OCR / text paste), `POST .../services/parse-text`, `POST .../services/bulk` (`owner` / `manager`)
+- `PATCH /api/salons/:salonId/checkins/:visitId/service` → tag service on a stamped visit for treatment reminder scheduling
+- `GET /api/salons/:salonId/updates`, `POST /api/salons/:salonId/updates` → publish salon updates to the customer site and email/SMS opted-in clients
+- `POST /api/salons/:salonId/reminders/run` → trigger due haircut & treatment reminders immediately (email + SMS, STOP-suppressed)
+
 ## Customer Accounts (`/api/customer/*`)
 - `POST /api/customer/auth/signup/request-code` → `{ salon_id, name, email, phone?, birthday?, ref?, terms_accepted, marketing_ok? }` (RL + 60s resend cooldown)
 - `POST /api/customer/auth/login/request-code` → `{ salon_id, email }` (generic `200` to avoid enumeration; RL + resend cooldown)

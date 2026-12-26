@@ -1,5 +1,6 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { ApiError, ownerFetch } from "../../lib/api";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
 
@@ -12,6 +13,12 @@ type SettingsData = {
   salon: {
     id: string;
     name: string;
+    address: string;
+    email: string;
+    email_verified: boolean;
+    email_verified_at: string | null;
+    kiosk_link_enabled: boolean;
+    kiosk_token_created_at: string | null;
     timezone: string;
     cooldown_hours: number;
     latitude: number | null;
@@ -19,6 +26,8 @@ type SettingsData = {
     geofence_radius_meters: number;
     birthday_emails_enabled: boolean;
     winback_emails_enabled: boolean;
+    service_reminders_enabled: boolean;
+    sms_reminders_enabled: boolean;
     winback_days: number;
     email_from_name: string;
     reply_to_email: string;
@@ -29,7 +38,19 @@ type SettingsData = {
     reward_validity_days: number;
     referral_bonus_stamps: number;
   };
-  email_stats: { opted_in: number; opted_out: number; smtp_configured: boolean };
+  email_stats: {
+    opted_in: number;
+    opted_out: number;
+    smtp_configured: boolean;
+    provider?: string;
+    provider_configured?: boolean;
+    from_email?: string | null;
+    daily_limit?: number;
+    sent_today?: number;
+    global_marketing_remaining?: number;
+    otp_reserved_daily?: number;
+  };
+  sms_stats?: { opted_in: number; provider_configured: boolean; provider: string };
   staff: { id: string; email: string; full_name: string; role: string; active: boolean }[];
 };
 
@@ -39,6 +60,8 @@ export default function SettingsPage() {
   const [data, setData] = useState<SettingsData | null>(null);
   const [latInput, setLatInput] = useState("");
   const [lngInput, setLngInput] = useState("");
+  const [kioskUrlOnce, setKioskUrlOnce] = useState("");
+  const [kioskCopied, setKioskCopied] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   useEffect(() => {
@@ -85,6 +108,7 @@ export default function SettingsPage() {
         method: "PATCH",
         body: {
           name: f.get("name"),
+          address: f.get("address"),
           timezone: f.get("timezone"),
           cooldown_hours: Number(f.get("cooldown_hours")),
           geofence_radius_meters: Number(f.get("geofence_radius_meters")),
@@ -96,6 +120,8 @@ export default function SettingsPage() {
           referral_bonus_stamps: Number(f.get("referral_bonus_stamps")),
           birthday_emails_enabled: f.get("birthday_emails_enabled") === "on",
           winback_emails_enabled: f.get("winback_emails_enabled") === "on",
+          service_reminders_enabled: f.get("service_reminders_enabled") === "on",
+          sms_reminders_enabled: f.get("sms_reminders_enabled") === "on",
           winback_days: Number(f.get("winback_days")),
           email_from_name: f.get("email_from_name"),
           reply_to_email: f.get("reply_to_email"),
@@ -167,6 +193,40 @@ export default function SettingsPage() {
     }
   }
 
+  async function generateKioskLink() {
+    setNotice(null);
+    setKioskCopied(false);
+    try {
+      const url = isAdmin
+        ? `/api/salons/${encodeURIComponent(salonId)}/kiosk-link`
+        : "/api/owner/kiosk-link";
+      const res = await ownerFetch<{ kiosk_url: string; kiosk_path: string }>(url, { body: {} });
+      const resolved = res.kiosk_url.startsWith("http")
+        ? res.kiosk_url
+        : `${window.location.origin}${res.kiosk_path}`;
+      setKioskUrlOnce(resolved);
+      setNotice({ kind: "ok", text: "New reception kiosk link generated. Copy it now — it is stored hashed and shown only once." });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  async function revokeKioskLink() {
+    setNotice(null);
+    setKioskUrlOnce("");
+    try {
+      const url = isAdmin
+        ? `/api/salons/${encodeURIComponent(salonId)}/kiosk-link`
+        : "/api/owner/kiosk-link";
+      await ownerFetch(url, { method: "DELETE" });
+      setNotice({ kind: "ok", text: "Kiosk link revoked. Any tablet using it must be updated." });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
   return (
     <OwnerShell title="SETTINGS" brandName={data?.salon.name} salonId={salonId}>
       <p className="eyebrow">Configuration</p>
@@ -183,12 +243,29 @@ export default function SettingsPage() {
 
       {data && (
         <>
+          {!data.salon.email_verified && isOwner && (
+            <p className="toast" role="status" style={{ borderColor: "var(--accent-amber)" }}>
+              Salon email ({data.salon.email || "not set"}) is not verified yet. Your QR keeps working.{" "}
+              <Link href="/verify-email">Verify email →</Link>
+            </p>
+          )}
+
           <form className="panel" onSubmit={saveSettings}>
             <h2 style={{ marginTop: 0 }}>Location &amp; check-in rules</h2>
             <label htmlFor="st-name">
               Salon name
               <input id="st-name" className="field" name="name" defaultValue={data.salon.name} key={`n-${data.salon.id}`} required disabled={!isOwner} />
             </label>
+            <label htmlFor="st-addr">
+              Salon address
+              <textarea id="st-addr" className="field" name="address" rows={2} maxLength={300} defaultValue={data.salon.address} key={`ad-${data.salon.id}`} disabled={!isOwner} />
+            </label>
+            <p className="muted small" style={{ marginTop: 0 }}>
+              Email: <strong>{data.salon.email || "—"}</strong>{" "}
+              <span className={data.salon.email_verified ? "pill ok" : "pill warn"}>
+                {data.salon.email_verified ? "Verified" : "Unverified"}
+              </span>
+            </p>
             <label htmlFor="st-tz">
               IANA timezone
               <input id="st-tz" className="field mono" name="timezone" list="iana-tz-list" defaultValue={data.salon.timezone} key={`tz-${data.salon.id}`} required disabled={!isOwner} />
@@ -286,13 +363,87 @@ export default function SettingsPage() {
               <input type="checkbox" name="winback_emails_enabled" defaultChecked={data.salon.winback_emails_enabled} key={`we-${data.salon.id}`} disabled={!isOwner} />
               <span>Send win-back emails after inactivity window</span>
             </label>
-            <div className="row between muted small" style={{ margin: "10px 0 14px" }}>
-              <span>Opted in: {data.email_stats.opted_in}</span>
+            <label className="check">
+              <input type="checkbox" name="service_reminders_enabled" defaultChecked={data.salon.service_reminders_enabled} key={`sr-rem-${data.salon.id}`} disabled={!isOwner} />
+              <span>Send haircut &amp; treatment reminders (per service schedule)</span>
+            </label>
+            <label className="check">
+              <input type="checkbox" name="sms_reminders_enabled" defaultChecked={data.salon.sms_reminders_enabled} key={`sms-rem-${data.salon.id}`} disabled={!isOwner} />
+              <span>Send reminders by SMS to opted-in clients</span>
+            </label>
+            <div className="row between muted small" style={{ margin: "10px 0 6px" }}>
+              <span>Email opt-in: {data.email_stats.opted_in}</span>
               <span>Opted out: {data.email_stats.opted_out}</span>
-              <span>SMTP: {data.email_stats.smtp_configured ? "configured" : "not set"}</span>
+              <span>
+                Email: {data.email_stats.provider || "none"}{" "}
+                {data.email_stats.provider_configured ? "(ready)" : "(not set)"}
+              </span>
             </div>
+            {data.email_stats.daily_limit !== undefined && (
+              <div className="row between muted small" style={{ margin: "0 0 6px" }}>
+                <span>
+                  Sent today: {data.email_stats.sent_today ?? 0}/{data.email_stats.daily_limit}
+                </span>
+                <span>
+                  Shared left: {data.email_stats.global_marketing_remaining ?? 0} ({data.email_stats.otp_reserved_daily ?? 0} OTP reserved)
+                </span>
+              </div>
+            )}
+            {data.sms_stats && (
+              <div className="row between muted small" style={{ margin: "0 0 14px" }}>
+                <span>SMS opt-in: {data.sms_stats.opted_in}</span>
+                <span>SMS: {data.sms_stats.provider_configured ? data.sms_stats.provider : "not set"}</span>
+              </div>
+            )}
             {isOwner && <button className="button lg">Save settings</button>}
           </form>
+
+          <section className="panel">
+            <h2 style={{ marginTop: 0 }}>Reception tablet kiosk link</h2>
+            <p className="muted small" style={{ marginTop: 0 }}>
+              Open your rotating QR on a reception tablet without logging in. This link can only view this salon&apos;s QR and is stored hashed.
+            </p>
+            <p className="small" style={{ margin: "0 0 10px" }}>
+              Status:{" "}
+              <span className={data.salon.kiosk_link_enabled ? "pill ok" : "pill"}>
+                {data.salon.kiosk_link_enabled ? "Active" : "Not generated"}
+              </span>
+            </p>
+            {kioskUrlOnce && (
+              <div className="panel" style={{ borderColor: "var(--accent-amber)", marginBottom: 12 }}>
+                <strong className="small">Copy this link now (shown once):</strong>
+                <p className="mono small" style={{ wordBreak: "break-all" }}>
+                  {kioskUrlOnce}
+                </p>
+                <div className="grid-2">
+                  <button
+                    type="button"
+                    className="button secondary"
+                    onClick={() => {
+                      navigator.clipboard?.writeText(kioskUrlOnce).then(() => setKioskCopied(true)).catch(() => {});
+                    }}
+                  >
+                    {kioskCopied ? "Copied!" : "Copy link"}
+                  </button>
+                  <a href={kioskUrlOnce} className="button" target="_blank" rel="noreferrer">
+                    Open kiosk
+                  </a>
+                </div>
+              </div>
+            )}
+            {isOwner && (
+              <div className="grid-2">
+                <button type="button" className="button lg" onClick={() => void generateKioskLink()}>
+                  {data.salon.kiosk_link_enabled ? "Regenerate link" : "Generate kiosk link"}
+                </button>
+                {data.salon.kiosk_link_enabled && (
+                  <button type="button" className="button danger lg" onClick={() => void revokeKioskLink()}>
+                    Revoke link
+                  </button>
+                )}
+              </div>
+            )}
+          </section>
 
           <section className="panel">
             <h2 style={{ marginTop: 0 }}>Team members</h2>

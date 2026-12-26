@@ -4,8 +4,11 @@ import Link from "next/link";
 import { ApiError, customerFetch, generateIdempotencyKey } from "../../lib/api";
 import { CustomerShell, LoadingPanel } from "../../lib/ui";
 
+type ServiceOption = { id: string; name: string; reminder_days: number | null };
+
 type ProfileData = {
   member_code: string;
+  salon_id: string;
   salon: string;
   name: string;
   email: string | null;
@@ -13,6 +16,9 @@ type ProfileData = {
   phone: string | null;
   birthday: string | null;
   marketing_ok: boolean;
+  sms_ok: boolean;
+  preferred_service_id: string | null;
+  services: ServiceOption[];
 };
 
 export default function ProfilePage() {
@@ -20,6 +26,7 @@ export default function ProfilePage() {
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [birthday, setBirthday] = useState("");
+  const [preferredServiceId, setPreferredServiceId] = useState("");
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -31,6 +38,7 @@ export default function ProfilePage() {
       setName(d.name);
       setPhone(d.phone ?? "");
       setBirthday(d.birthday ?? "");
+      setPreferredServiceId(d.preferred_service_id ?? "");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         window.location.href = "/login";
@@ -52,7 +60,12 @@ export default function ProfilePage() {
     try {
       await customerFetch("/api/customer/profile", {
         method: "PATCH",
-        body: { name, phone, birthday: birthday || null },
+        body: {
+          name,
+          phone,
+          birthday: birthday || null,
+          preferred_service_id: preferredServiceId || null,
+        },
       });
       setNotice("Profile saved.");
       await load();
@@ -63,15 +76,36 @@ export default function ProfilePage() {
     }
   }
 
-  async function toggleMarketing() {
+  async function toggleEmail() {
     if (!profile) return;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const next = !profile.marketing_ok;
-      await customerFetch("/api/customer/preferences", { body: { marketing_ok: next } });
-      setNotice(next ? "Promotional emails enabled." : "Opted out of promotional emails (STOP).");
+      await customerFetch("/api/customer/preferences", {
+        body: { marketing_ok: next, sms_ok: profile.sms_ok },
+      });
+      setNotice(next ? "Email reminders & updates enabled." : "Opted out of email reminders & updates.");
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleSms() {
+    if (!profile) return;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const next = !profile.sms_ok;
+      await customerFetch("/api/customer/preferences", {
+        body: { marketing_ok: profile.marketing_ok, sms_ok: next },
+      });
+      setNotice(next ? "SMS reminders & updates enabled." : "Opted out of SMS reminders & updates.");
       await load();
     } catch (err) {
       setError((err as Error).message);
@@ -136,8 +170,8 @@ export default function ProfilePage() {
               <input id="p-name" className="field" value={name} onChange={(e) => setName(e.target.value)} required />
             </label>
             <label htmlFor="p-phone">
-              Phone (optional)
-              <input id="p-phone" className="field" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} />
+              Phone (needed for SMS reminders)
+              <input id="p-phone" className="field" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91 98765 43210" />
             </label>
             <label htmlFor="p-bday">
               Birthday (optional)
@@ -149,20 +183,55 @@ export default function ProfilePage() {
                 onChange={(e) => setBirthday(e.target.value)}
               />
             </label>
+            {profile.services && profile.services.length > 0 && (
+              <label htmlFor="p-svc">
+                Usual haircut / treatment (for reminders)
+                <select
+                  id="p-svc"
+                  className="field"
+                  value={preferredServiceId}
+                  onChange={(e) => setPreferredServiceId(e.target.value)}
+                >
+                  <option value="">Automatic (default haircut schedule)</option>
+                  {profile.services.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.reminder_days ? ` (every ${s.reminder_days}d)` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <button className="button lg" disabled={busy}>
               Save profile
             </button>
           </form>
 
           <section className="panel">
-            <h3 style={{ marginTop: 0 }}>Preferences &amp; links</h3>
+            <h3 style={{ marginTop: 0 }}>Reminders &amp; salon updates</h3>
             <div className="item">
               <div>
-                <strong>Promotional emails</strong>
-                <div className="muted small">{profile.marketing_ok ? "Subscribed" : "Opted out (STOP)"}</div>
+                <strong>Email reminders &amp; updates</strong>
+                <div className="muted small">{profile.marketing_ok ? "Subscribed" : "Off"}</div>
               </div>
-              <button type="button" className="button secondary" disabled={busy} onClick={toggleMarketing}>
-                {profile.marketing_ok ? "Opt out" : "Opt in"}
+              <button type="button" className="button secondary" disabled={busy} onClick={toggleEmail}>
+                {profile.marketing_ok ? "Turn off" : "Turn on"}
+              </button>
+            </div>
+            <div className="item">
+              <div>
+                <strong>SMS reminders &amp; updates</strong>
+                <div className="muted small">
+                  {profile.phone ? (profile.sms_ok ? "Subscribed" : "Off") : "Save a phone number first"}
+                </div>
+              </div>
+              <button
+                type="button"
+                className="button secondary"
+                disabled={busy || (!profile.sms_ok && !profile.phone)}
+                onClick={toggleSms}
+              >
+                {profile.sms_ok ? "Turn off" : "Turn on"}
               </button>
             </div>
             <div className="item">
@@ -175,8 +244,8 @@ export default function ProfilePage() {
               </button>
             </div>
             <div className="row" style={{ marginTop: 14 }}>
-              <Link className="button secondary" href="/badges" style={{ flex: 1 }}>
-                Badge shelf
+              <Link className="button secondary" href="/my-salons" style={{ flex: 1 }}>
+                My Salons
               </Link>
               <Link className="button secondary" href="/history" style={{ flex: 1 }}>
                 History

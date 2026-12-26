@@ -19,6 +19,12 @@ class Salon(db.Model):
     __tablename__ = "salons"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
     name = db.Column(db.String(160), nullable=False)
+    address = db.Column(db.Text, nullable=True)
+    email = db.Column(db.String(255), nullable=True)
+    email_verified_at = db.Column(UTCDateTime(), nullable=True)
+    daily_email_limit = db.Column(db.Integer, nullable=False, default=100)
+    kiosk_token_hash = db.Column(db.String(64), nullable=True, unique=True)
+    kiosk_token_created_at = db.Column(UTCDateTime(), nullable=True)
     timezone = db.Column(db.String(64), nullable=False, default="Asia/Kolkata")
     cooldown_hours = db.Column(db.Integer, nullable=False, default=20)
     latitude = db.Column(db.Float, nullable=True)
@@ -26,6 +32,8 @@ class Salon(db.Model):
     geofence_radius_meters = db.Column(db.Integer, nullable=False, default=100)
     birthday_emails_enabled = db.Column(db.Boolean, nullable=False, default=True)
     winback_emails_enabled = db.Column(db.Boolean, nullable=False, default=True)
+    service_reminders_enabled = db.Column(db.Boolean, nullable=False, default=True)
+    sms_reminders_enabled = db.Column(db.Boolean, nullable=False, default=False)
     winback_days = db.Column(db.Integer, nullable=False, default=45)
     email_from_name = db.Column(db.String(120), nullable=True)
     reply_to_email = db.Column(db.String(255), nullable=True)
@@ -38,6 +46,7 @@ class Salon(db.Model):
         CheckConstraint("cooldown_hours >= 0 AND cooldown_hours <= 168", name="ck_salons_cooldown_range"),
         CheckConstraint("geofence_radius_meters >= 10 AND geofence_radius_meters <= 5000", name="ck_salons_geofence_radius"),
         CheckConstraint("winback_days >= 1 AND winback_days <= 365", name="ck_salons_winback_days"),
+        CheckConstraint("daily_email_limit >= 1 AND daily_email_limit <= 50000", name="ck_salons_daily_email_limit"),
     )
 
 
@@ -67,16 +76,37 @@ class Staff(db.Model):
 class StaffCredential(db.Model):
     __tablename__ = "staff_credentials"
     staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
     email = db.Column(db.String(255), nullable=False, unique=True, index=True)
     password_hash = db.Column(db.String(255), nullable=False)
     password_changed_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
     updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
 
 
+class OwnerEmailCode(db.Model):
+    """Hashed 6-digit verification codes for salon/owner email verification."""
+
+    __tablename__ = "owner_email_codes"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = db.Column(db.String(255), nullable=False, index=True)
+    code_hash = db.Column(db.String(64), nullable=False)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    expires_at = db.Column(UTCDateTime(), nullable=False, index=True)
+    consumed_at = db.Column(UTCDateTime(), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("attempts >= 0", name="ck_owner_email_codes_attempts"),
+    )
+
+
 class RefreshToken(db.Model):
     __tablename__ = "refresh_tokens"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
     staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="CASCADE"), nullable=False, index=True)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
     jti = db.Column(db.String(64), nullable=False, unique=True, index=True)
     family_id = db.Column(GUID(), nullable=False, index=True)
     token_hash = db.Column(db.String(64), nullable=False, unique=True)
@@ -88,10 +118,23 @@ class RefreshToken(db.Model):
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
 
 
+class CustomerAccount(db.Model):
+    """Global one-login-per-email customer identity; links to salon cards only after email code verification."""
+
+    __tablename__ = "customer_accounts"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    email = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    display_name = db.Column(db.String(160), nullable=False, default="")
+    email_verified_at = db.Column(UTCDateTime(), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+
 class Customer(db.Model):
     __tablename__ = "customers"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
     salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    account_id = db.Column(GUID(), db.ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
     member_code = db.Column(db.String(40), nullable=False, unique=True, index=True)
     display_name = db.Column(db.String(160), nullable=False)
     # SHA-256 hash of a high-entropy opaque token carried in the customer's QR/card link.
@@ -127,10 +170,13 @@ class CustomerProfile(db.Model):
     __tablename__ = "customer_profiles"
     customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), primary_key=True)
     salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    account_id = db.Column(GUID(), db.ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
     email = db.Column(db.String(255), nullable=False)
     phone = db.Column(db.String(32), nullable=True, index=True)
     birthday = db.Column(db.Date, nullable=True)
     marketing_ok = db.Column(db.Boolean, nullable=False, default=False)
+    sms_ok = db.Column(db.Boolean, nullable=False, default=False)
+    preferred_service_id = db.Column(GUID(), db.ForeignKey("salon_services.id", ondelete="SET NULL"), nullable=True)
     opted_out_at = db.Column(UTCDateTime(), nullable=True)
     opt_out_reason = db.Column(db.String(160), nullable=True)
     terms_accepted_at = db.Column(UTCDateTime(), nullable=True)
@@ -170,7 +216,7 @@ class CustomerAuthCode(db.Model):
 
     __tablename__ = "customer_auth_codes"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
-    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
     email = db.Column(db.String(255), nullable=False, index=True)
     purpose = db.Column(db.String(16), nullable=False)
     code_hash = db.Column(db.String(64), nullable=False)
@@ -179,6 +225,7 @@ class CustomerAuthCode(db.Model):
     pending_birthday = db.Column(db.Date, nullable=True)
     pending_ref_code = db.Column(db.String(16), nullable=True)
     pending_marketing_ok = db.Column(db.Boolean, nullable=False, default=False)
+    pending_sms_ok = db.Column(db.Boolean, nullable=False, default=False)
     pending_terms_accepted = db.Column(db.Boolean, nullable=False, default=False)
     claim_customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=True)
     attempts = db.Column(db.Integer, nullable=False, default=0)
@@ -198,7 +245,9 @@ class CustomerRefreshToken(db.Model):
 
     __tablename__ = "customer_refresh_tokens"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
-    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=True, index=True)
+    account_id = db.Column(GUID(), db.ForeignKey("customer_accounts.id", ondelete="CASCADE"), nullable=True, index=True)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
     jti = db.Column(db.String(64), nullable=False, unique=True, index=True)
     family_id = db.Column(GUID(), nullable=False, index=True)
     token_hash = db.Column(db.String(64), nullable=False, unique=True)
@@ -283,6 +332,7 @@ class Visit(db.Model):
     accuracy_meters = db.Column(db.Float, nullable=True)
     distance_meters = db.Column(db.Float, nullable=True)
     stamped_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    service_id = db.Column(GUID(), db.ForeignKey("salon_services.id", ondelete="SET NULL"), nullable=True)
     voided_at = db.Column(UTCDateTime(), nullable=True)
     voided_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
     void_reason = db.Column(db.String(255), nullable=True)
@@ -377,8 +427,12 @@ class Message(db.Model):
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
     salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
     customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
-    kind = db.Column(db.String(16), nullable=False)
-    key = db.Column(db.String(64), nullable=False)
+    kind = db.Column(db.String(24), nullable=False)
+    channel = db.Column(db.String(8), nullable=False, default="email")
+    priority = db.Column(db.String(16), nullable=False, default="marketing")
+    update_id = db.Column(GUID(), db.ForeignKey("salon_updates.id", ondelete="SET NULL"), nullable=True, index=True)
+    provider_message_id = db.Column(db.String(128), nullable=True)
+    key = db.Column(db.String(96), nullable=False)
     subject = db.Column(db.String(200), nullable=False, default="A note from your salon")
     text = db.Column(db.Text, nullable=False)
     status = db.Column(db.String(16), nullable=False, default="queued")
@@ -391,8 +445,27 @@ class Message(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint("customer_id", "key", name="uq_messages_customer_key"),
-        CheckConstraint("kind IN ('birthday','winback')", name="ck_messages_kind"),
+        CheckConstraint("kind IN ('birthday','winback','service_reminder','salon_update')", name="ck_messages_kind"),
+        CheckConstraint("channel IN ('email','sms')", name="ck_messages_channel"),
+        CheckConstraint("priority IN ('transactional','marketing')", name="ck_messages_priority"),
         CheckConstraint("status IN ('queued','sent','suppressed','failed')", name="ck_messages_status"),
+    )
+
+
+class EmailQuotaUsage(db.Model):
+    """Shared daily provider email usage across all salons; reserves headroom for login OTP codes."""
+
+    __tablename__ = "email_quota_usage"
+    usage_date = db.Column(db.Date, primary_key=True)
+    transactional_sent = db.Column(db.Integer, nullable=False, default=0)
+    marketing_sent = db.Column(db.Integer, nullable=False, default=0)
+    daily_cap = db.Column(db.Integer, nullable=False, default=300)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("transactional_sent >= 0", name="ck_email_quota_tx_nonneg"),
+        CheckConstraint("marketing_sent >= 0", name="ck_email_quota_mkt_nonneg"),
+        CheckConstraint("daily_cap >= 1", name="ck_email_quota_cap_pos"),
     )
 
 
@@ -448,3 +521,74 @@ for _immutable_model in (AuditLog, StampLedger, ConsentRecord):
 def _immutable_member_code(target, value, oldvalue, initiator):
     if oldvalue not in (None, NO_VALUE) and oldvalue != value:
         raise ImmutableRecordError("customers.member_code is immutable once assigned")
+
+
+SERVICE_CATEGORIES = (
+    "Haircuts & Styling", "Color & Texture", "Beard/Grooming", "Facials & Cleanup",
+    "Detan/Peels", "Waxing/Threading", "Bridal/Event Packages", "Add-ons",
+)
+
+
+class SalonService(db.Model):
+    __tablename__ = "salon_services"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    category = db.Column(db.String(40), nullable=False)
+    audience = db.Column(db.String(8), nullable=False, default="unisex")
+    duration_minutes = db.Column(db.Integer, nullable=False, default=30)
+    price_minor = db.Column(db.Integer, nullable=False)  # paise
+    currency = db.Column(db.String(3), nullable=False, default="INR")
+    reminder_days = db.Column(db.Integer, nullable=True)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    is_featured = db.Column(db.Boolean, nullable=False, default=False)
+
+    __table_args__ = (
+        db.UniqueConstraint("salon_id", "name", name="uq_salon_service_name"),
+        CheckConstraint("audience IN ('unisex','women','men')", name="ck_service_audience"),
+        CheckConstraint("price_minor >= 0", name="ck_service_price"),
+        CheckConstraint("duration_minutes BETWEEN 5 AND 720", name="ck_service_duration"),
+    )
+
+
+class SalonMenuPhoto(db.Model):
+    """Uploaded salon menu photo (resized & re-encoded JPEG via Pillow) used for template conversion."""
+
+    __tablename__ = "salon_menu_photos"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    content_type = db.Column(db.String(32), nullable=False, default="image/jpeg")
+    image_data = db.Column(db.LargeBinary, nullable=False)
+    extractor = db.Column(db.String(24), nullable=False, default="none")
+    extracted_text = db.Column(db.Text, nullable=True)
+    show_on_menu = db.Column(db.Boolean, nullable=False, default=False)
+    uploaded_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class SalonUpdate(db.Model):
+    """Salon announcements shown on the customer site and optionally sent via email & SMS."""
+
+    __tablename__ = "salon_updates"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = db.Column(db.String(120), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    send_email = db.Column(db.Boolean, nullable=False, default=True)
+    send_sms = db.Column(db.Boolean, nullable=False, default=False)
+    is_public = db.Column(db.Boolean, nullable=False, default=True)
+    status = db.Column(db.String(16), nullable=False, default="published")
+    queued_count = db.Column(db.Integer, nullable=False, default=0)
+    sent_count = db.Column(db.Integer, nullable=False, default=0)
+    failed_count = db.Column(db.Integer, nullable=False, default=0)
+    suppressed_count = db.Column(db.Integer, nullable=False, default=0)
+    created_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft','published','queued','sending','sent','partial')",
+            name="ck_salon_updates_status",
+        ),
+    )

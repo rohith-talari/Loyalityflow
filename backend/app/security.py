@@ -4,7 +4,7 @@ import hmac
 import secrets
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, InvalidHashError
-from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
+from itsdangerous import BadSignature, SignatureExpired, URLSafeSerializer, URLSafeTimedSerializer
 from werkzeug.security import check_password_hash as werkzeug_check_password_hash
 
 _ph = PasswordHasher()
@@ -85,6 +85,27 @@ def verify_unsubscribe_token(secret_key: str, token: str, max_age_seconds: int =
             return None
         return data
     except (BadSignature, SignatureExpired):
+        return None
+
+
+def _kiosk_serializer(secret_key: str) -> URLSafeSerializer:
+    return URLSafeSerializer(secret_key, salt="loyaltyflow-kiosk-display")
+
+
+def generate_kiosk_token(secret_key: str, salon_id: str) -> str:
+    """Create an HMAC-signed kiosk display token (stored ONLY hashed in salons.kiosk_token_hash)."""
+    return _kiosk_serializer(secret_key).dumps({"sid": str(salon_id), "n": secrets.token_urlsafe(24)})
+
+
+def verify_kiosk_token(secret_key: str, token: str) -> dict | None:
+    if not token or len(token) > 512:
+        return None
+    try:
+        data = _kiosk_serializer(secret_key).loads(token)
+        if not isinstance(data, dict) or not data.get("sid") or not data.get("n"):
+            return None
+        return data
+    except BadSignature:
         return None
 
 

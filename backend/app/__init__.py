@@ -31,6 +31,13 @@ def create_app(config_override: dict | None = None, *, redis_client=None) -> Fla
     db.init_app(app)
     migrate.init_app(app, db)
 
+    from .db_rls import register_rls_hooks, verify_rls_db_role
+
+    register_rls_hooks(app)
+    if not app.config.get("TESTING") and not app.config.get("_MIGRATION_MODE"):
+        with app.app_context():
+            verify_rls_db_role(db.engine)
+
     CORS(
         app,
         resources={r"/api/*": {"origins": origins}},
@@ -57,6 +64,8 @@ def create_app(config_override: dict | None = None, *, redis_client=None) -> Fla
     app.register_blueprint(growth)
     app.register_blueprint(auth)
     app.register_blueprint(customer_auth)
+    from .menu import menu
+    app.register_blueprint(menu)
     app.register_blueprint(cli_bp)
     app.extensions["celery"] = make_celery(app)
 

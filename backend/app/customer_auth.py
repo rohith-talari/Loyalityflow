@@ -1,4 +1,8 @@
-"""Passwordless email-OTP authentication for customer accounts (strictly isolated from staff/owner cookies)."""
+"""Passwordless email-OTP authentication for unified customer accounts (one login per email,
+separate card/stamps/badges per salon, strictly isolated from staff/owner cookies).
+
+Legacy customer rows are linked to a CustomerAccount ONLY after that email is verified by OTP code.
+"""
 import uuid
 from datetime import date, datetime, timedelta, timezone
 import jwt
@@ -6,12 +10,31 @@ from flask import Blueprint, current_app, g, jsonify, make_response, request
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from .audit import record_audit
+from .db_rls import (
+    create_email_login_code,
+    customer_belongs_to_account,
+    find_salons_by_customer_email,
+    insert_customer_refresh_token,
+    lookup_customer_by_token_hash,
+    lookup_customer_refresh,
+    lookup_email_login_code,
+    member_code_exists,
+    my_salons_rows,
+    referral_code_exists,
+    revoke_customer_refresh_family,
+    salon_exists_active,
+    set_account_context,
+    set_tenant_context,
+    tenant_context,
+    update_email_login_code,
+)
 from .extensions import db
 from .loyalty_service import sync_customer_badges
 from .member_qr import generate_member_code, parse_member_qr_input
 from .models import (
     ConsentRecord,
     Customer,
+    CustomerAccount,
     CustomerAuthCode,
     CustomerBadge,
     CustomerProfile,
@@ -44,7 +67,7 @@ def _fail(message: str, status: int = 400, code: str | None = None):
 
 
 def _mask_email(email: str) -> str:
-    local, _, domain = email.partition("@")
+    local, _, domain = (email or "").partition("@")
     if not domain:
         return "***"
     keep = local[:1] if len(local) <= 2 else local[:2]
@@ -53,27 +76,86 @@ def _mask_email(email: str) -> str:
 
 def _get_active_salon(salon_id) -> Salon | None:
     try:
-        salon = db.session.get(Salon, uuid.UUID(str(salon_id)))
+        sid = uuid.UUID(str(salon_id))
     except (ValueError, TypeError):
         return None
+    if not salon_exists_active(sid):
+        return None
+    set_tenant_context(sid)
+    salon = db.session.get(Salon, sid)
     return salon if salon and salon.is_active else None
 
 
 def _unique_member_code(salon_name: str) -> str:
     code = generate_member_code(salon_name)
-    while Customer.query.filter_by(member_code=code).first():
+    while member_code_exists(code):
         code = generate_member_code(salon_name)
     return code
 
 
-def _issue_customer_access_jwt(customer: Customer) -> str:
+def _get_or_create_verified_account(email: str, display_name: str, now: datetime) -> CustomerAccount:
+    norm = email.strip().lower()
+    acct = CustomerAccount.query.filter_by(email=norm).first()
+    if not acct:
+        acct = CustomerAccount(
+            id=uuid.uuid4(),
+            email=norm,
+            display_name=(display_name or norm.split("@")[0])[:160],
+            email_verified_at=now,
+            created_at=now,
+            updated_at=now,
+        )
+        db.session.add(acct)
+        db.session.flush()
+    else:
+        if not acct.email_verified_at:
+            acct.email_verified_at = now
+        if display_name and not acct.display_name:
+            acct.display_name = display_name[:160]
+    return acct
+
+
+def _link_legacy_customers_for_verified_email(account: CustomerAccount, now: datetime) -> int:
+    """Link unlinked legacy customer rows matching a verified email to this CustomerAccount.
+
+    MUST only be called after the emailed 6-digit verification code has been verified.
+    """
+    matches = find_salons_by_customer_email(account.email)
+    linked = 0
+    for m in matches:
+        sid = m["salon_id"]
+        cid = m["customer_id"]
+        with tenant_context(sid):
+            cust = db.session.get(Customer, cid)
+            prof = db.session.get(CustomerProfile, cid)
+            if not cust:
+                continue
+            changed = False
+            if cust.account_id is None:
+                cust.account_id = account.id
+                changed = True
+            if prof:
+                if prof.account_id is None:
+                    prof.account_id = account.id
+                    changed = True
+                if prof.email_verified_at is None:
+                    prof.email_verified_at = now
+                    changed = True
+            if changed:
+                db.session.commit()
+                linked += 1
+    return linked
+
+
+def _issue_customer_access_jwt(*, customer: Customer | None, account: CustomerAccount | None) -> str:
     now = datetime.now(timezone.utc)
     ttl = current_app.config["JWT_ACCESS_TTL_SECONDS"]
     payload = {
         "iss": current_app.config["JWT_ISSUER"],
         "aud": current_app.config["CUSTOMER_JWT_AUDIENCE"],
-        "sub": str(customer.id),
-        "salon_id": str(customer.salon_id),
+        "sub": str(customer.id) if customer else str(account.id),
+        "salon_id": str(customer.salon_id) if customer else None,
+        "account_id": str(account.id) if account else (str(customer.account_id) if (customer and customer.account_id) else None),
         "role": "customer",
         "typ": "customer_access",
         "jti": uuid.uuid4().hex,
@@ -83,17 +165,24 @@ def _issue_customer_access_jwt(customer: Customer) -> str:
     return jwt.encode(payload, current_app.config["JWT_SECRET_KEY"], algorithm="HS256")
 
 
-def _issue_customer_refresh_jwt(customer: Customer, family_id: uuid.UUID | None = None) -> tuple[str, CustomerRefreshToken]:
+def _issue_customer_refresh_jwt(
+    *,
+    customer: Customer | None,
+    account: CustomerAccount | None,
+    family_id: uuid.UUID | None = None,
+) -> tuple[str, str]:
     now = utcnow()
     ttl = current_app.config["JWT_REFRESH_TTL_SECONDS"]
     jti = uuid.uuid4().hex
     fam = family_id or uuid.uuid4()
     exp = now + timedelta(seconds=ttl)
+    account_id = account.id if account else (customer.account_id if customer else None)
     payload = {
         "iss": current_app.config["JWT_ISSUER"],
         "aud": current_app.config["CUSTOMER_JWT_AUDIENCE"],
-        "sub": str(customer.id),
-        "salon_id": str(customer.salon_id),
+        "sub": str(customer.id) if customer else str(account_id),
+        "salon_id": str(customer.salon_id) if customer else None,
+        "account_id": str(account_id) if account_id else None,
         "role": "customer",
         "typ": "customer_refresh",
         "jti": jti,
@@ -102,18 +191,19 @@ def _issue_customer_refresh_jwt(customer: Customer, family_id: uuid.UUID | None 
         "exp": int(exp.timestamp()),
     }
     raw = jwt.encode(payload, current_app.config["JWT_SECRET_KEY"], algorithm="HS256")
-    row = CustomerRefreshToken(
-        customer_id=customer.id,
+    insert_customer_refresh_token(
+        customer_id=customer.id if customer else None,
+        account_id=account_id,
+        salon_id=customer.salon_id if customer else None,
         jti=jti,
         family_id=fam,
-        token_hash=token_hash(raw),
+        token_hash_val=token_hash(raw),
         expires_at=exp,
         user_agent=(request.headers.get("User-Agent") or "")[:255] or None,
         ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
         created_at=now,
     )
-    db.session.add(row)
-    return raw, row
+    return raw, jti
 
 
 def _decode_customer_jwt(raw: str, expected_type: str) -> dict | None:
@@ -182,8 +272,7 @@ def _verify_customer_csrf() -> bool:
     return constant_time_equal(csrf_cookie, csrf_header)
 
 
-def current_customer(*, enforce_csrf: bool = True) -> Customer | None:
-    """Resolve authenticated customer from Bearer header or lfc_access HttpOnly cookie. Strictly rejects staff JWTs."""
+def _extract_customer_jwt_payload(*, enforce_csrf: bool = True) -> dict | None:
     header = request.headers.get("Authorization", "")
     used_cookie = False
     raw = ""
@@ -198,9 +287,43 @@ def current_customer(*, enforce_csrf: bool = True) -> Customer | None:
     if used_cookie and enforce_csrf and not _verify_customer_csrf():
         g.customer_auth_error = "Invalid or missing CSRF token"
         return None
+    return _decode_customer_jwt(raw, "customer_access")
 
-    payload = _decode_customer_jwt(raw, "customer_access")
+
+def current_account(*, enforce_csrf: bool = True) -> CustomerAccount | None:
+    """Resolve authenticated unified CustomerAccount (works even when 0 salons are joined)."""
+    payload = _extract_customer_jwt_payload(enforce_csrf=enforce_csrf)
     if not payload:
+        return None
+    acct_raw = payload.get("account_id")
+    acct = None
+    if acct_raw:
+        try:
+            acct = db.session.get(CustomerAccount, uuid.UUID(str(acct_raw)))
+        except (ValueError, TypeError):
+            acct = None
+    if not acct and payload.get("salon_id") and payload.get("sub"):
+        try:
+            cust_uuid = uuid.UUID(payload["sub"])
+            salon_uuid = uuid.UUID(payload["salon_id"])
+            set_tenant_context(salon_uuid)
+            cust = db.session.get(Customer, cust_uuid)
+            if cust and cust.account_id:
+                acct = db.session.get(CustomerAccount, cust.account_id)
+        except (ValueError, TypeError):
+            return None
+    if not acct:
+        return None
+    set_account_context(acct.id)
+    g.current_account = acct
+    g.current_salon_id_claim = payload.get("salon_id")
+    return acct
+
+
+def current_customer(*, enforce_csrf: bool = True) -> Customer | None:
+    """Resolve authenticated active-salon customer. Strictly rejects staff JWTs and account-only tokens."""
+    payload = _extract_customer_jwt_payload(enforce_csrf=enforce_csrf)
+    if not payload or not payload.get("salon_id"):
         return None
     try:
         cust_uuid = uuid.UUID(payload["sub"])
@@ -208,12 +331,17 @@ def current_customer(*, enforce_csrf: bool = True) -> Customer | None:
     except (KeyError, ValueError, TypeError):
         return None
 
+    set_tenant_context(salon_uuid)
     customer = db.session.get(Customer, cust_uuid)
     if not customer or not customer.is_active or customer.salon_id != salon_uuid:
+        set_tenant_context(None)
         return None
     salon = db.session.get(Salon, salon_uuid)
     if not salon or not salon.is_active:
+        set_tenant_context(None)
         return None
+    if customer.account_id:
+        set_account_context(customer.account_id)
     g.current_customer = customer
     return customer
 
@@ -223,6 +351,7 @@ def _customer_summary(customer: Customer) -> dict:
     salon = db.session.get(Salon, customer.salon_id)
     return {
         "id": str(customer.id),
+        "account_id": str(customer.account_id) if customer.account_id else None,
         "member_code": customer.member_code,
         "name": customer.display_name,
         "email": profile.email if profile else None,
@@ -236,44 +365,65 @@ def _customer_summary(customer: Customer) -> dict:
         "salon_name": salon.name if salon else None,
         "salon_timezone": salon.timezone if salon else None,
         "marketing_ok": bool(profile and profile.marketing_ok and profile.opted_out_at is None),
+        "sms_ok": bool(profile and profile.sms_ok and profile.opted_out_at is None),
+        "preferred_service_id": str(profile.preferred_service_id) if (profile and profile.preferred_service_id) else None,
     }
 
 
-def _customer_session_response(customer: Customer, *, family_id: uuid.UUID | None = None, status: int = 200):
-    access_jwt = _issue_customer_access_jwt(customer)
-    refresh_jwt, _ = _issue_customer_refresh_jwt(customer, family_id=family_id)
+def _customer_session_response(
+    customer: Customer | None,
+    *,
+    account: CustomerAccount | None = None,
+    family_id: uuid.UUID | None = None,
+    status: int = 200,
+):
+    acct = account or (db.session.get(CustomerAccount, customer.account_id) if (customer and customer.account_id) else None)
+    access_jwt = _issue_customer_access_jwt(customer=customer, account=acct)
+    refresh_jwt, _ = _issue_customer_refresh_jwt(customer=customer, account=acct, family_id=family_id)
     csrf_token = new_token(18)
-    salon = db.session.get(Salon, customer.salon_id)
+    salon = db.session.get(Salon, customer.salon_id) if customer else None
     db.session.commit()
+    joined = (
+        [
+            {
+                "salon_id": str(r["salon_id"]),
+                "salon_name": r["salon_name"],
+                "salon_timezone": r["salon_timezone"],
+                "member_code": r["member_code"],
+                "stamps_balance": r["stamps_balance"],
+                "lifetime_stamps": r["lifetime_stamps"],
+                "loyalty_badge": r["loyalty_badge"],
+            }
+            for r in my_salons_rows(acct.id)
+        ]
+        if acct
+        else []
+    )
     body = {
         "access_token": access_jwt,
         "refresh_token": refresh_jwt,
         "csrf_token": csrf_token,
         "expires_in": current_app.config["JWT_ACCESS_TTL_SECONDS"],
         "role": "customer",
-        "salon_id": str(customer.salon_id),
-        "customer": _customer_summary(customer),
-        "salon": {
-            "id": str(salon.id),
-            "name": salon.name,
-            "timezone": salon.timezone,
-        }
-        if salon
-        else None,
+        "account_id": str(acct.id) if acct else None,
+        "salon_id": str(customer.salon_id) if customer else None,
+        "customer": _customer_summary(customer) if customer else None,
+        "salon": {"id": str(salon.id), "name": salon.name, "timezone": salon.timezone} if salon else None,
+        "salons": joined,
     }
     resp = make_response(jsonify(body), status)
     _set_customer_cookies(resp, access_jwt, refresh_jwt, csrf_token)
     return resp
 
 
-def _enforce_otp_request_limits(salon_id, email: str) -> tuple[bool, str | None, int | None]:
+def _enforce_otp_request_limits(scope_key: str, email: str) -> tuple[bool, str | None, int | None]:
     resend_secs = current_app.config["CUSTOMER_OTP_RESEND_SECONDS"]
     redis_client = current_app.extensions["redis"]
-    resend_key = f"otp_resend:{salon_id}:{email}"
+    resend_key = f"otp_resend:{scope_key}:{email}"
     if redis_client.get(resend_key):
         return False, f"Please wait {resend_secs} seconds before requesting another code.", 429
 
-    ok, _, _ = check_rate_limit(f"otp_req_email:{salon_id}:{email}", limit=5, window_seconds=900)
+    ok, _, _ = check_rate_limit(f"otp_req_email:{scope_key}:{email}", limit=5, window_seconds=900)
     if not ok:
         return False, "Too many verification code requests for this email. Try again in 15 minutes.", 429
 
@@ -291,12 +441,12 @@ def _create_and_send_otp(
     pending_birthday: date | None = None,
     pending_ref_code: str | None = None,
     pending_marketing_ok: bool = False,
+    pending_sms_ok: bool = False,
     pending_terms_accepted: bool = False,
     claim_customer_id=None,
 ) -> tuple[bool, int]:
     now = utcnow()
     ttl = current_app.config["CUSTOMER_OTP_TTL_SECONDS"]
-    # Invalidate earlier unconsumed codes for the same salon + email + purpose
     CustomerAuthCode.query.filter(
         CustomerAuthCode.salon_id == salon.id,
         CustomerAuthCode.email == email,
@@ -305,25 +455,27 @@ def _create_and_send_otp(
     ).update({"consumed_at": now}, synchronize_session=False)
 
     code = new_otp_code(6)
-    row = CustomerAuthCode(
-        salon_id=salon.id,
-        email=email,
-        purpose=purpose,
-        code_hash=otp_hash(code, current_app.config["SECRET_KEY"]),
-        pending_name=pending_name,
-        pending_phone=pending_phone,
-        pending_birthday=pending_birthday,
-        pending_ref_code=pending_ref_code,
-        pending_marketing_ok=pending_marketing_ok,
-        pending_terms_accepted=pending_terms_accepted,
-        claim_customer_id=claim_customer_id,
-        attempts=0,
-        expires_at=now + timedelta(seconds=ttl),
-        created_at=now,
+    db.session.add(
+        CustomerAuthCode(
+            salon_id=salon.id,
+            email=email,
+            purpose=purpose,
+            code_hash=otp_hash(code, current_app.config["SECRET_KEY"]),
+            pending_name=pending_name,
+            pending_phone=pending_phone,
+            pending_birthday=pending_birthday,
+            pending_ref_code=pending_ref_code,
+            pending_marketing_ok=pending_marketing_ok,
+            pending_sms_ok=pending_sms_ok,
+            pending_terms_accepted=pending_terms_accepted,
+            claim_customer_id=claim_customer_id,
+            attempts=0,
+            expires_at=now + timedelta(seconds=ttl),
+            created_at=now,
+        )
     )
-    db.session.add(row)
     record_audit(
-        f"customer.auth.code_requested",
+        "customer.auth.code_requested",
         salon_id=salon.id,
         actor_type="customer",
         entity_type="customer" if claim_customer_id else None,
@@ -342,6 +494,135 @@ def _create_and_send_otp(
     return delivered, ttl
 
 
+def _create_customer_card_at_salon(
+    *,
+    salon: Salon,
+    email: str,
+    display_name: str,
+    now: datetime,
+    account_id=None,
+    phone: str | None = None,
+    birthday: date | None = None,
+    ref_code_input: str | None = None,
+    marketing_ok: bool = False,
+    sms_ok: bool = False,
+    source: str = "email_otp_signup",
+) -> Customer:
+    ip_hashed = hash_ip(client_ip(), current_app.config["SECRET_KEY"])
+    ua = (request.headers.get("User-Agent") or "")[:255] or None
+    referrer = None
+    if ref_code_input:
+        cand = CustomerProfile.query.filter_by(salon_id=salon.id, referral_code=ref_code_input).first()
+        if cand and cand.email != email:
+            referrer = cand
+
+    member_token = new_token(32)
+    member_code = _unique_member_code(salon.name)
+    customer = Customer(
+        salon_id=salon.id,
+        account_id=account_id,
+        member_code=member_code,
+        display_name=(display_name or email.split("@")[0])[:160],
+        member_token_hash=token_hash(member_token),
+        stamps_balance=0,
+        lifetime_stamps=0,
+        loyalty_badge="Bronze",
+    )
+    db.session.add(customer)
+    db.session.flush()
+
+    ref_code = new_referral_code(8)
+    while referral_code_exists(ref_code):
+        ref_code = new_referral_code(8)
+
+    db.session.add(
+        CustomerProfile(
+            customer_id=customer.id,
+            salon_id=salon.id,
+            account_id=account_id,
+            email=email,
+            phone=phone,
+            birthday=birthday,
+            marketing_ok=bool(marketing_ok),
+            sms_ok=bool(sms_ok and phone),
+            terms_accepted_at=now,
+            email_verified_at=now,
+            privacy_version=salon.privacy_policy_version,
+            referral_code=ref_code,
+            referred_by=referrer.customer_id if referrer else None,
+        )
+    )
+    db.session.add(CustomerBadge(customer_id=customer.id, salon_id=salon.id, badge="Bronze", unlocked_at=now))
+    db.session.add(
+        ConsentRecord(
+            salon_id=salon.id,
+            customer_id=customer.id,
+            channel="terms",
+            purpose="loyalty_terms",
+            action="accepted",
+            source=source,
+            policy_version=salon.privacy_policy_version,
+            ip_hash=ip_hashed,
+            user_agent=ua,
+            created_at=now,
+        )
+    )
+    db.session.add(
+        ConsentRecord(
+            salon_id=salon.id,
+            customer_id=customer.id,
+            channel="email",
+            purpose="marketing",
+            action="opt_in" if marketing_ok else "opt_out",
+            source=source,
+            policy_version=salon.privacy_policy_version,
+            note="Signed up via emailed one-time code",
+            ip_hash=ip_hashed,
+            user_agent=ua,
+            created_at=now,
+        )
+    )
+    if sms_ok and phone:
+        db.session.add(
+            ConsentRecord(
+                salon_id=salon.id,
+                customer_id=customer.id,
+                channel="sms",
+                purpose="reminders_and_updates",
+                action="opt_in",
+                source=source,
+                policy_version=salon.privacy_policy_version,
+                note="Opted into SMS reminders & salon updates at signup",
+                ip_hash=ip_hashed,
+                user_agent=ua,
+                created_at=now,
+            )
+        )
+    record_audit(
+        "customer.joined",
+        salon_id=salon.id,
+        actor_type="customer",
+        entity_type="customer",
+        entity_id=customer.id,
+        metadata={
+            "member_code": customer.member_code,
+            "loyalty_badge": "Bronze",
+            "marketing_ok": bool(marketing_ok),
+            "referred": bool(referrer),
+            "source": source,
+        },
+    )
+    record_audit(
+        "badge.unlocked",
+        salon_id=salon.id,
+        actor_type="system",
+        entity_type="customer",
+        entity_id=customer.id,
+        metadata={"member_code": customer.member_code, "badge": "Bronze", "lifetime_stamps": 0},
+    )
+    return customer
+
+
 @customer_auth.post("/signup/request-code")
 @rate_limit(20, 900, prefix="cust_otp_signup_ip")
 def signup_request_code():
@@ -355,6 +636,7 @@ def signup_request_code():
     phone = str(data.get("phone") or "").strip()[:32] or None
     ref_code = str(data.get("ref") or "").strip().upper()[:16] or None
     marketing_ok = data.get("marketing_ok") is True
+    sms_ok = data.get("sms_ok") is True and bool(phone)
     terms_accepted = data.get("terms_accepted") is True
 
     if not name or len(name) > 160 or "@" not in email or "." not in email.split("@")[-1] or len(email) > 255:
@@ -372,7 +654,7 @@ def signup_request_code():
     if CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first():
         return _fail("This email already has a card at this salon. Use Log in instead.", 409, "email_exists")
 
-    allowed, msg, status = _enforce_otp_request_limits(salon.id, email)
+    allowed, msg, status = _enforce_otp_request_limits(str(salon.id), email)
     if not allowed:
         return _fail(msg, status, "rate_limited")
 
@@ -385,6 +667,7 @@ def signup_request_code():
         pending_birthday=birthday,
         pending_ref_code=ref_code,
         pending_marketing_ok=marketing_ok,
+        pending_sms_ok=sms_ok,
         pending_terms_accepted=True,
     )
     if not delivered:
@@ -404,31 +687,66 @@ def signup_request_code():
 @rate_limit(20, 900, prefix="cust_otp_login_ip")
 def login_request_code():
     data = request.get_json(silent=True) or {}
-    salon = _get_active_salon(data.get("salon_id"))
-    if not salon:
-        return _fail("Valid salon_id is required", 404)
     email = str(data.get("email", "")).strip().lower()
     if "@" not in email or "." not in email.split("@")[-1] or len(email) > 255:
         return _fail("Enter a valid email address")
 
-    allowed, msg, status = _enforce_otp_request_limits(salon.id, email)
-    if not allowed:
-        return _fail(msg, status, "rate_limited")
-
+    raw_salon_id = data.get("salon_id")
     ttl = current_app.config["CUSTOMER_OTP_TTL_SECONDS"]
-    profile = CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first()
-    if profile:
-        customer = db.session.get(Customer, profile.customer_id)
-        if customer and customer.is_active:
+
+    if raw_salon_id:
+        salon = _get_active_salon(raw_salon_id)
+        if not salon:
+            return _fail("Valid salon_id is required", 404)
+        allowed, msg, status = _enforce_otp_request_limits(str(salon.id), email)
+        if not allowed:
+            return _fail(msg, status, "rate_limited")
+
+        profile = CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first()
+        acct = CustomerAccount.query.filter_by(email=email).first()
+        has_any_legacy = bool(profile or acct or find_salons_by_customer_email(email))
+        if has_any_legacy:
+            cust_id = profile.customer_id if profile else None
             delivered, ttl = _create_and_send_otp(
                 salon=salon,
                 email=email,
                 purpose="login",
-                claim_customer_id=customer.id,
+                claim_customer_id=cust_id,
             )
             if not delivered:
                 return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
-    # Return generic success even if email does not exist to prevent account enumeration.
+    else:
+        allowed, msg, status = _enforce_otp_request_limits("global", email)
+        if not allowed:
+            return _fail(msg, status, "rate_limited")
+        has_account_or_card = bool(CustomerAccount.query.filter_by(email=email).first() or find_salons_by_customer_email(email))
+        if has_account_or_card:
+            now = utcnow()
+            code = new_otp_code(6)
+            create_email_login_code(
+                email=email,
+                code_hash_val=otp_hash(code, current_app.config["SECRET_KEY"]),
+                expires_at=now + timedelta(seconds=ttl),
+                now=now,
+            )
+            record_audit(
+                "customer.auth.code_requested",
+                salon_id=None,
+                actor_type="customer",
+                metadata={"purpose": "login", "email_masked": _mask_email(email), "scope": "account"},
+            )
+            db.session.commit()
+            delivered = send_otp_email(
+                to=email,
+                code=code,
+                salon_name="LoyaltyFlow",
+                purpose="login",
+                ttl_minutes=max(1, ttl // 60),
+            )
+            if not delivered:
+                return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
+
+    # Always return generic success to prevent email enumeration.
     return jsonify(
         {
             "status": "code_sent",
@@ -443,15 +761,19 @@ def login_request_code():
 @customer_auth.post("/claim/request-code")
 @rate_limit(20, 900, prefix="cust_otp_claim_ip")
 def claim_request_code():
-    """Allow existing card holders (with a /card#<token> URL or member token) to claim their account via emailed OTP."""
+    """Allow legacy card holders (with a /card#<token> URL or member token) to claim via emailed OTP."""
     data = request.get_json(silent=True) or {}
     raw_token = str(data.get("token") or "").strip()
     parsed = parse_member_qr_input(raw_token)
     if not parsed.token:
         return _fail("Paste your existing /card#<token> link or opaque member token")
 
-    customer = Customer.query.filter_by(member_token_hash=token_hash(parsed.token), is_active=True).first()
-    if not customer:
+    hit = lookup_customer_by_token_hash(token_hash(parsed.token))
+    if not hit:
+        return _fail("Card token not found or has been revoked", 404, "card_not_found")
+    set_tenant_context(hit["salon_id"])
+    customer = db.session.get(Customer, hit["customer_id"])
+    if not customer or not customer.is_active:
         return _fail("Card token not found or has been revoked", 404, "card_not_found")
     if parsed.salon_id and parsed.salon_id != str(customer.salon_id):
         return _fail("Card token does not match salon", 403, "salon_mismatch")
@@ -463,7 +785,7 @@ def claim_request_code():
     if not salon or not salon.is_active or not profile or not profile.email:
         return _fail("No email address is registered for this card", 404)
 
-    allowed, msg, status = _enforce_otp_request_limits(salon.id, profile.email)
+    allowed, msg, status = _enforce_otp_request_limits(str(salon.id), profile.email)
     if not allowed:
         return _fail(msg, status, "rate_limited")
 
@@ -498,15 +820,67 @@ def verify_code():
     if not code.isdigit() or len(code) != 6:
         return _fail("Enter the 6-digit verification code from your email")
 
-    salon = None
     email = str(data.get("email", "")).strip().lower()
     raw_token = str(data.get("token") or "").strip()
+    raw_salon_id = data.get("salon_id")
+    now = utcnow()
+    max_attempts = current_app.config["CUSTOMER_OTP_MAX_ATTEMPTS"]
 
+    # Email-first login (no salon_id, no legacy claim token) -> unified My Salons login!
+    if not raw_token and not raw_salon_id and "@" in email:
+        allowed, _, _ = check_rate_limit(f"otp_verify_email:global:{email}", limit=10, window_seconds=900)
+        if not allowed:
+            return _fail("Too many verification attempts. Please wait 15 minutes.", 429, "rate_limited")
+        auth_info = lookup_email_login_code(email)
+        if not auth_info or auth_info["expires_at"] <= now:
+            db.session.rollback()
+            return _fail("Code expired or not found. Please request a new code.", 401, "code_expired")
+        if auth_info["attempts"] >= max_attempts:
+            update_email_login_code(code_id=auth_info["id"], attempts=auth_info["attempts"], consumed_at=now)
+            db.session.commit()
+            return _fail("Too many incorrect attempts. Please request a new code.", 429, "code_locked")
+        expected = otp_hash(code, current_app.config["SECRET_KEY"])
+        if not constant_time_equal(auth_info["code_hash"], expected):
+            new_att = auth_info["attempts"] + 1
+            lock_now = now if new_att >= max_attempts else None
+            update_email_login_code(code_id=auth_info["id"], attempts=new_att, consumed_at=lock_now)
+            db.session.commit()
+            if lock_now:
+                return _fail("Too many incorrect attempts. Please request a new code.", 429, "code_locked")
+            remaining = max_attempts - new_att
+            return _fail(f"Incorrect code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.", 401, "invalid_code")
+
+        update_email_login_code(code_id=auth_info["id"], attempts=auth_info["attempts"], consumed_at=now)
+        account = _get_or_create_verified_account(email, "", now)
+        db.session.commit()
+        _link_legacy_customers_for_verified_email(account, now)
+        joined = my_salons_rows(account.id)
+        if joined:
+            pick = joined[0]
+            set_tenant_context(pick["salon_id"])
+            customer = db.session.get(Customer, pick["customer_id"])
+            sync_customer_badges(customer=customer, salon_id=pick["salon_id"], now=now)
+            record_audit(
+                "customer.login.succeeded",
+                salon_id=pick["salon_id"],
+                actor_type="customer",
+                entity_type="customer",
+                entity_id=customer.id,
+                metadata={"member_code": customer.member_code, "scope": "account"},
+            )
+            return _customer_session_response(customer, account=account, status=200)
+        return _customer_session_response(None, account=account, status=200)
+
+    salon = None
     if raw_token and not email:
         parsed = parse_member_qr_input(raw_token)
         if not parsed.token:
             return _fail("Invalid card token")
-        cust = Customer.query.filter_by(member_token_hash=token_hash(parsed.token), is_active=True).first()
+        hit = lookup_customer_by_token_hash(token_hash(parsed.token))
+        if not hit:
+            return _fail("Card not found", 404)
+        set_tenant_context(hit["salon_id"])
+        cust = db.session.get(Customer, hit["customer_id"])
         prof = db.session.get(CustomerProfile, cust.id) if cust else None
         if not cust or not prof:
             return _fail("Card not found", 404)
@@ -514,7 +888,7 @@ def verify_code():
         email = prof.email
         purpose = purpose or "claim"
     else:
-        salon = _get_active_salon(data.get("salon_id"))
+        salon = _get_active_salon(raw_salon_id)
         if not salon or "@" not in email:
             return _fail("Valid salon_id and email are required")
 
@@ -531,12 +905,10 @@ def verify_code():
         q = q.filter(CustomerAuthCode.purpose == purpose)
     auth_row = q.order_by(CustomerAuthCode.created_at.desc()).with_for_update().first()
 
-    now = utcnow()
     if not auth_row or auth_row.expires_at <= now:
         db.session.rollback()
         return _fail("Code expired or not found. Please request a new code.", 401, "code_expired")
 
-    max_attempts = current_app.config["CUSTOMER_OTP_MAX_ATTEMPTS"]
     if auth_row.attempts >= max_attempts:
         auth_row.consumed_at = now
         db.session.commit()
@@ -560,130 +932,68 @@ def verify_code():
         return _fail(f"Incorrect code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.", 401, "invalid_code")
 
     auth_row.consumed_at = now
-    ip_hashed = hash_ip(client_ip(), current_app.config["SECRET_KEY"])
-    ua = (request.headers.get("User-Agent") or "")[:255] or None
+    account = _get_or_create_verified_account(email, auth_row.pending_name or "", now)
 
     if auth_row.purpose == "signup":
         existing_prof = CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first()
         if existing_prof:
             customer = db.session.get(Customer, existing_prof.customer_id)
+            customer.account_id = account.id
+            existing_prof.account_id = account.id
             existing_prof.email_verified_at = existing_prof.email_verified_at or now
             sync_customer_badges(customer=customer, salon_id=salon.id, now=now)
-            return _customer_session_response(customer)
+            db.session.commit()
+            _link_legacy_customers_for_verified_email(account, now)
+            set_tenant_context(salon.id)
+            return _customer_session_response(db.session.get(Customer, customer.id), account=account)
 
-        referrer = None
-        if auth_row.pending_ref_code:
-            cand = CustomerProfile.query.filter_by(salon_id=salon.id, referral_code=auth_row.pending_ref_code).first()
-            if cand and cand.email != email:
-                referrer = cand
-
-        member_token = new_token(32)
-        member_code = _unique_member_code(salon.name)
-        customer = Customer(
-            salon_id=salon.id,
-            member_code=member_code,
+        customer = _create_customer_card_at_salon(
+            salon=salon,
+            email=email,
             display_name=auth_row.pending_name or email.split("@")[0],
-            member_token_hash=token_hash(member_token),
-            stamps_balance=0,
-            lifetime_stamps=0,
-            loyalty_badge="Bronze",
-        )
-        db.session.add(customer)
-        db.session.flush()
-
-        ref_code = new_referral_code(8)
-        while CustomerProfile.query.filter_by(referral_code=ref_code).first():
-            ref_code = new_referral_code(8)
-
-        db.session.add(
-            CustomerProfile(
-                customer_id=customer.id,
-                salon_id=salon.id,
-                email=email,
-                phone=auth_row.pending_phone,
-                birthday=auth_row.pending_birthday,
-                marketing_ok=bool(auth_row.pending_marketing_ok),
-                terms_accepted_at=now,
-                email_verified_at=now,
-                privacy_version=salon.privacy_policy_version,
-                referral_code=ref_code,
-                referred_by=referrer.customer_id if referrer else None,
-            )
-        )
-        db.session.add(
-            CustomerBadge(
-                customer_id=customer.id,
-                salon_id=salon.id,
-                badge="Bronze",
-                unlocked_at=now,
-            )
-        )
-        db.session.add(
-            ConsentRecord(
-                salon_id=salon.id,
-                customer_id=customer.id,
-                channel="terms",
-                purpose="loyalty_terms",
-                action="accepted",
-                source="email_otp_signup",
-                policy_version=salon.privacy_policy_version,
-                ip_hash=ip_hashed,
-                user_agent=ua,
-                created_at=now,
-            )
-        )
-        db.session.add(
-            ConsentRecord(
-                salon_id=salon.id,
-                customer_id=customer.id,
-                channel="email",
-                purpose="marketing",
-                action="opt_in" if auth_row.pending_marketing_ok else "opt_out",
-                source="email_otp_signup",
-                policy_version=salon.privacy_policy_version,
-                note="Signed up via emailed one-time code",
-                ip_hash=ip_hashed,
-                user_agent=ua,
-                created_at=now,
-            )
-        )
-        record_audit(
-            "customer.joined",
-            salon_id=salon.id,
-            actor_type="customer",
-            entity_type="customer",
-            entity_id=customer.id,
-            metadata={
-                "member_code": customer.member_code,
-                "loyalty_badge": "Bronze",
-                "marketing_ok": bool(auth_row.pending_marketing_ok),
-                "referred": bool(referrer),
-                "source": "email_otp_signup",
-            },
-        )
-        record_audit(
-            "badge.unlocked",
-            salon_id=salon.id,
-            actor_type="system",
-            entity_type="customer",
-            entity_id=customer.id,
-            metadata={"member_code": customer.member_code, "badge": "Bronze", "lifetime_stamps": 0},
+            now=now,
+            account_id=account.id,
+            phone=auth_row.pending_phone,
+            birthday=auth_row.pending_birthday,
+            ref_code_input=auth_row.pending_ref_code,
+            marketing_ok=bool(auth_row.pending_marketing_ok),
+            sms_ok=bool(auth_row.pending_sms_ok),
+            source="email_otp_signup",
         )
         try:
-            db.session.flush()
+            db.session.commit()
         except IntegrityError:
             db.session.rollback()
             return _fail("This email already has an account at this salon.", 409)
-        return _customer_session_response(customer, status=201)
+        _link_legacy_customers_for_verified_email(account, now)
+        set_tenant_context(salon.id)
+        return _customer_session_response(db.session.get(Customer, customer.id), account=account, status=201)
 
-    # Login or claim existing card
+    # Login or claim existing card (and if logging in at a NEW salon with an existing unified email, join it cleanly!)
     customer = db.session.get(Customer, auth_row.claim_customer_id) if auth_row.claim_customer_id else None
+    if not customer and auth_row.purpose == "login":
+        existing_prof = CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first()
+        if existing_prof:
+            customer = db.session.get(Customer, existing_prof.customer_id)
+        else:
+            customer = _create_customer_card_at_salon(
+                salon=salon,
+                email=email,
+                display_name=account.display_name or email.split("@")[0],
+                now=now,
+                account_id=account.id,
+                source="account_joined_new_salon",
+            )
     if not customer or not customer.is_active:
         db.session.rollback()
         return _fail("Account not found", 404)
+
+    customer.account_id = account.id
     profile = db.session.get(CustomerProfile, customer.id)
-    if profile and not profile.email_verified_at:
-        profile.email_verified_at = now
+    if profile:
+        profile.account_id = account.id
+        if not profile.email_verified_at:
+            profile.email_verified_at = now
     sync_customer_badges(customer=customer, salon_id=salon.id, now=now)
     record_audit(
         "customer.claimed" if auth_row.purpose == "claim" else "customer.login.succeeded",
@@ -693,7 +1003,32 @@ def verify_code():
         entity_id=customer.id,
         metadata={"member_code": customer.member_code, "stamps_preserved": customer.stamps_balance},
     )
-    return _customer_session_response(customer, status=200)
+    db.session.commit()
+    _link_legacy_customers_for_verified_email(account, now)
+    set_tenant_context(salon.id)
+    return _customer_session_response(db.session.get(Customer, customer.id), account=account, status=200)
+
+
+@customer_auth.post("/switch-salon")
+def switch_salon():
+    """Switch the logged-in customer account to another salon they have already joined."""
+    account = current_account()
+    if not account:
+        return _fail(getattr(g, "customer_auth_error", "Authentication required"), 401, "unauthorized")
+    data = request.get_json(silent=True) or {}
+    try:
+        target_salon = uuid.UUID(str(data.get("salon_id") or ""))
+    except (ValueError, TypeError):
+        return _fail("Valid salon_id is required", 400)
+
+    customer_id = customer_belongs_to_account(account.id, target_salon)
+    if not customer_id:
+        return _fail("You have not joined this salon yet.", 403, "not_joined")
+    set_tenant_context(target_salon)
+    customer = db.session.get(Customer, customer_id)
+    if not customer or not customer.is_active:
+        return _fail("Card not found", 404)
+    return _customer_session_response(customer, account=account, status=200)
 
 
 @customer_auth.post("/refresh")
@@ -712,42 +1047,53 @@ def refresh():
         return resp
 
     now = utcnow()
-    row = db.session.execute(
-        select(CustomerRefreshToken).where(CustomerRefreshToken.jti == payload["jti"]).with_for_update()
-    ).scalar_one_or_none()
-    if not row or not constant_time_equal(row.token_hash, token_hash(raw)):
+    info = lookup_customer_refresh(payload["jti"])
+    if not info or not constant_time_equal(info["token_hash"], token_hash(raw)):
         resp = make_response(_fail("Refresh token not recognized", 401))
         _clear_customer_cookies(resp)
         return resp
 
-    customer = db.session.get(Customer, row.customer_id)
-    if row.revoked_at is not None or row.expires_at <= now or not customer or not customer.is_active:
-        if row.replaced_by_jti is not None:
-            CustomerRefreshToken.query.filter(
-                CustomerRefreshToken.family_id == row.family_id,
-                CustomerRefreshToken.revoked_at.is_(None),
-            ).update({"revoked_at": now}, synchronize_session=False)
+    acct = db.session.get(CustomerAccount, info["account_id"]) if info.get("account_id") else None
+    customer = None
+    if info["salon_id"] is not None:
+        set_tenant_context(info["salon_id"])
+        customer = db.session.get(Customer, info["customer_id"]) if info["customer_id"] else None
+        if not acct and customer and customer.account_id:
+            acct = db.session.get(CustomerAccount, customer.account_id)
+
+    expired_or_revoked = info["revoked_at"] is not None or info["expires_at"] <= now
+    missing_entity = (info["salon_id"] is not None and (not customer or not customer.is_active)) or (
+        info["salon_id"] is None and not acct
+    )
+    if expired_or_revoked or missing_entity:
+        if info["replaced_by_jti"] is not None:
+            revoke_customer_refresh_family(info["family_id"], now)
             record_audit(
                 "customer.auth.refresh_reused",
                 salon_id=customer.salon_id if customer else None,
                 actor_type="customer",
                 entity_type="customer_refresh_token",
-                entity_id=row.id,
-                metadata={"family_id": str(row.family_id)},
+                entity_id=info["id"],
+                metadata={"family_id": str(info["family_id"])},
             )
             db.session.commit()
         resp = make_response(_fail("Session expired. Please sign in again.", 401))
         _clear_customer_cookies(resp)
         return resp
 
-    new_access = _issue_customer_access_jwt(customer)
-    new_refresh, new_row = _issue_customer_refresh_jwt(customer, family_id=row.family_id)
+    new_access = _issue_customer_access_jwt(customer=customer, account=acct)
+    new_refresh, new_jti = _issue_customer_refresh_jwt(customer=customer, account=acct, family_id=info["family_id"])
     csrf_token = new_token(18)
-    row.revoked_at = now
-    row.replaced_by_jti = new_row.jti
+    if info["salon_id"] is not None:
+        row = db.session.get(CustomerRefreshToken, info["id"])
+        if row:
+            row.revoked_at = now
+            row.replaced_by_jti = new_jti
+    else:
+        revoke_customer_refresh_family(info["family_id"], now)
     db.session.commit()
 
-    salon = db.session.get(Salon, customer.salon_id)
+    salon = db.session.get(Salon, customer.salon_id) if customer else None
     resp = make_response(
         jsonify(
             {
@@ -756,8 +1102,9 @@ def refresh():
                 "csrf_token": csrf_token,
                 "expires_in": current_app.config["JWT_ACCESS_TTL_SECONDS"],
                 "role": "customer",
-                "salon_id": str(customer.salon_id),
-                "customer": _customer_summary(customer),
+                "account_id": str(acct.id) if acct else None,
+                "salon_id": str(customer.salon_id) if customer else None,
+                "customer": _customer_summary(customer) if customer else None,
                 "salon": {"id": str(salon.id), "name": salon.name, "timezone": salon.timezone} if salon else None,
             }
         )
@@ -777,14 +1124,12 @@ def logout():
     if raw:
         payload = _decode_customer_jwt(raw, "customer_refresh")
         if payload and "jti" in payload:
-            row = CustomerRefreshToken.query.filter_by(jti=payload["jti"]).first()
-            if row:
-                CustomerRefreshToken.query.filter(
-                    CustomerRefreshToken.family_id == row.family_id,
-                    CustomerRefreshToken.revoked_at.is_(None),
-                ).update({"revoked_at": now}, synchronize_session=False)
-                if not customer:
-                    customer = db.session.get(Customer, row.customer_id)
+            info = lookup_customer_refresh(payload["jti"])
+            if info:
+                revoke_customer_refresh_family(info["family_id"], now)
+                if not customer and info["salon_id"] is not None and info["customer_id"] is not None:
+                    set_tenant_context(info["salon_id"])
+                    customer = db.session.get(Customer, info["customer_id"])
     if customer:
         record_audit(
             "customer.logout",
@@ -793,7 +1138,7 @@ def logout():
             entity_type="customer",
             entity_id=customer.id,
         )
-        db.session.commit()
+    db.session.commit()
     resp = make_response(jsonify({"status": "logged_out"}))
     _clear_customer_cookies(resp)
     return resp
@@ -802,15 +1147,41 @@ def logout():
 @customer_auth.get("/me")
 def me():
     customer = current_customer(enforce_csrf=False)
-    if not customer:
+    account = current_account(enforce_csrf=False)
+    if not customer and not account:
         return _fail("Authentication required", 401, "unauthorized")
     csrf_token = request.cookies.get(current_app.config["CUSTOMER_CSRF_COOKIE_NAME"]) or new_token(18)
-    salon = db.session.get(Salon, customer.salon_id)
+    salon = db.session.get(Salon, customer.salon_id) if customer else None
+    joined = (
+        [
+            {
+                "salon_id": str(r["salon_id"]),
+                "salon_name": r["salon_name"],
+                "salon_timezone": r["salon_timezone"],
+                "member_code": r["member_code"],
+                "stamps_balance": r["stamps_balance"],
+                "lifetime_stamps": r["lifetime_stamps"],
+                "loyalty_badge": r["loyalty_badge"],
+            }
+            for r in my_salons_rows(account.id)
+        ]
+        if account
+        else []
+    )
     resp = make_response(
         jsonify(
             {
-                "customer": _customer_summary(customer),
+                "account": {
+                    "id": str(account.id),
+                    "email": account.email,
+                    "display_name": account.display_name,
+                    "email_verified": bool(account.email_verified_at),
+                }
+                if account
+                else None,
+                "customer": _customer_summary(customer) if customer else None,
                 "salon": {"id": str(salon.id), "name": salon.name, "timezone": salon.timezone} if salon else None,
+                "salons": joined,
                 "csrf_token": csrf_token,
             }
         )

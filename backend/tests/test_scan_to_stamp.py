@@ -14,8 +14,10 @@ from app.tasks import rotate_daily_qrs
 
 
 def _qr_token(client, salon_id):
-    disp = client.get(f"/api/salons/{salon_id}/display-qr").get_json()
-    return parse_qs(urlparse(disp["scan_url"]).query)["token"][0]
+    from app.models import Salon
+    salon = db.session.get(Salon, salon_id)
+    _, raw = ensure_daily_qr(salon)
+    return raw
 
 
 def test_60_minute_qr_rotation_and_expired_410_and_removed_legacy_endpoints(app, client, make_salon, customer_headers):
@@ -224,8 +226,15 @@ def test_database_url_normalizes_postgres_schemes():
         importlib.reload(config_mod)
 
 
-def test_qr_url_uses_env_var_and_rejects_missing_or_localhost_in_prod(app, client, make_salon, customer_headers):
+def test_qr_url_uses_env_var_and_rejects_missing_or_localhost_in_prod(
+    app, client, make_salon, make_staff, bearer_headers, customer_headers
+):
     salon, _ = make_salon(name="Velvet Hair", reward_name="Free blowout", latitude=12.9716, longitude=77.5946)
+    make_staff("owner@velvet-qr.test", role="owner", salon=salon)
+    owner_h = bearer_headers("owner@velvet-qr.test")
+
+    # Unauthenticated display-qr MUST be rejected (401)
+    assert app.test_client().get(f"/api/salons/{salon.id}/display-qr").status_code == 401
 
     # Custom customer base URL from config/env is encoded into the QR scan_url
     prev_cust = app.config["PUBLIC_CUSTOMER_BASE_URL"]
@@ -233,14 +242,14 @@ def test_qr_url_uses_env_var_and_rejects_missing_or_localhost_in_prod(app, clien
     try:
         app.config["PUBLIC_CUSTOMER_BASE_URL"] = "https://stamps.velvethair.example"
         app.config["PUBLIC_FRONTEND_BASE_URL"] = ""
-        disp = client.get(f"/api/salons/{salon.id}/display-qr")
+        disp = client.get(f"/api/salons/{salon.id}/display-qr", headers=owner_h)
         assert disp.status_code == 200
         scan_url = disp.get_json()["scan_url"]
         assert scan_url.startswith(f"https://stamps.velvethair.example/scan?salon={salon.id}&token=")
 
         # Unset URL returns 503 instead of falling back to localhost
         app.config["PUBLIC_CUSTOMER_BASE_URL"] = ""
-        missing = client.get(f"/api/salons/{salon.id}/display-qr")
+        missing = client.get(f"/api/salons/{salon.id}/display-qr", headers=owner_h)
         assert missing.status_code == 503
         assert missing.get_json()["code"] == "customer_url_not_configured"
     finally:
@@ -254,6 +263,9 @@ def test_qr_url_uses_env_var_and_rejects_missing_or_localhost_in_prod(app, clien
         "JWT_SECRET_KEY": "b" * 40,
         "COOKIE_SECURE": True,
         "FRONTEND_ORIGINS": ["https://stamps.velvethair.example"],
+        "EMAIL_PROVIDER": "brevo",
+        "BREVO_API_KEY": "xkeysib-test-key",
+        "EMAIL_FROM": "noreply@velvethair.example",
     }
     for bad_url in ["", "http://stamps.velvethair.example", "https://localhost:3000", "https://127.0.0.1:3000"]:
         with pytest.raises(RuntimeError):

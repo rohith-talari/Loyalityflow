@@ -134,12 +134,11 @@ def test_audit_ledger_immutability_and_health_and_cors(app, client, make_salon, 
         db.session.commit()
     db.session.rollback()
 
-    # Health & Readiness & Default Salon
+    # Health & Readiness; public default-salon discovery is REMOVED (404) and legacy join is disabled (410)
     assert client.get("/health").status_code == 200
     assert client.get("/ready").status_code == 200
-    def_salon = client.get("/api/public/default-salon")
-    assert def_salon.status_code == 200
-    assert def_salon.get_json()["salon_id"] == str(salon.id)
+    assert client.get("/api/public/default-salon").status_code == 404
+    assert client.post(f"/api/salons/{salon.id}/join", json={"name": "X", "email": "x@y.com"}).status_code == 410
 
     # PostgreSQL DB-level immutability triggers (executed when running against Postgres)
     if db.engine.dialect.name == "postgresql":

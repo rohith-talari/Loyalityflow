@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { API, DEFAULT_SALON_ID, ownerFetch } from "../../lib/api";
+import { API, ApiError, ownerFetch } from "../../lib/api";
 import { formatCountdown } from "../../lib/ui";
 
 type DisplayData = {
@@ -23,44 +23,72 @@ type DisplayData = {
 type WakeLockSentinelLike = { release: () => Promise<void> };
 
 export default function DisplayPage() {
+  const [kioskToken, setKioskToken] = useState<string | null>(null);
   const [salonId, setSalonId] = useState("");
+  const [ready, setReady] = useState(false);
   const [data, setData] = useState<DisplayData | null>(null);
   const [remaining, setRemaining] = useState(0);
   const [error, setError] = useState("");
   const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
-    const explicit = new URLSearchParams(window.location.search).get("salonId") || "";
-    if (explicit) {
-      setSalonId(explicit);
+    const params = new URLSearchParams(window.location.search);
+    const kiosk = params.get("kiosk");
+    if (kiosk) {
+      setKioskToken(kiosk);
+      setReady(true);
       return;
     }
-    fetch(`${API}/api/public/default-salon`, { cache: "no-store" })
-      .then((r) => r.json())
-      .then((d: { salon_id?: string }) => setSalonId(d.salon_id || DEFAULT_SALON_ID))
-      .catch(() => setSalonId(DEFAULT_SALON_ID));
+    const explicitSalon = params.get("salonId") || "";
+    ownerFetch<{ user: { role: string; salon_id: string | null } }>("/api/auth/me")
+      .then((res) => {
+        if (res.user.role === "platform_admin" && explicitSalon) {
+          setSalonId(explicitSalon);
+        } else {
+          setSalonId(res.user.salon_id || "");
+        }
+        setReady(true);
+      })
+      .catch(() => {
+        window.location.href = "/login?next=/display";
+      });
   }, []);
 
   const load = useCallback(async () => {
-    if (!salonId) return;
+    if (!ready) return;
     try {
-      const d = await ownerFetch<DisplayData>(`/api/salons/${encodeURIComponent(salonId)}/display-qr`, {
-        skipRefresh: true,
-      });
+      let d: DisplayData;
+      if (kioskToken) {
+        const res = await fetch(`${API}/api/kiosk/display-qr?kiosk=${encodeURIComponent(kioskToken)}`, {
+          cache: "no-store",
+        });
+        const body = await res.json().catch(() => ({}));
+        if (!res.ok) {
+          throw new ApiError(body.error || "This kiosk link is invalid or has been revoked.", res.status, body.code);
+        }
+        d = body as DisplayData;
+      } else {
+        const url = salonId ? `/api/salons/${encodeURIComponent(salonId)}/display-qr` : "/api/owner/display-qr";
+        d = await ownerFetch<DisplayData>(url);
+      }
       setData(d);
       setRemaining(d.seconds_until_rotation);
       setError("");
     } catch (e) {
+      if (!kioskToken && e instanceof ApiError && e.status === 401) {
+        window.location.href = "/login?next=/display";
+        return;
+      }
       setError((e as Error).message || "Unable to refresh QR. Retrying…");
     }
-  }, [salonId]);
+  }, [ready, kioskToken, salonId]);
 
   useEffect(() => {
-    if (!salonId) return;
+    if (!ready) return;
     void load();
     const poll = setInterval(() => void load(), 15000);
     return () => clearInterval(poll);
-  }, [salonId, load]);
+  }, [ready, load]);
 
   useEffect(() => {
     const tick = () => {
@@ -117,12 +145,13 @@ export default function DisplayPage() {
     <div className="kiosk-screen">
       {!isFullscreen && (
         <div className="kiosk-controls no-print">
-          <Link
-            href={salonId ? `/dashboard?salonId=${encodeURIComponent(salonId)}` : "/dashboard"}
-            className="kiosk-chip"
-          >
-            ← Dashboard
-          </Link>
+          {!kioskToken ? (
+            <Link href="/dashboard" className="kiosk-chip">
+              ← Dashboard
+            </Link>
+          ) : (
+            <span className="kiosk-chip">Kiosk Mode</span>
+          )}
           <button type="button" className="kiosk-chip" onClick={toggleFullscreen}>
             Fullscreen
           </button>

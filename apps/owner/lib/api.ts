@@ -90,3 +90,29 @@ export async function ownerFetch<T = Record<string, unknown>>(path: string, opts
   }
   return data as T;
 }
+
+export async function ownerUpload<T = Record<string, unknown>>(path: string, formData: FormData): Promise<T> {
+  const exec = () => {
+    const headers: Record<string, string> = {};
+    const csrf = readCookie("lf_csrf");
+    if (csrf) headers["X-CSRF-Token"] = csrf;
+    return fetch(`${API}${path}`, {
+      method: "POST",
+      cache: "no-store",
+      credentials: "include",
+      headers,
+      body: formData,
+    });
+  };
+  let res = await exec();
+  if (res.status === 401) {
+    const refreshed = await tryRefreshOwner();
+    if (refreshed) res = await exec();
+  }
+  const ct = res.headers.get("content-type") ?? "";
+  const data = ct.includes("application/json") ? await res.json() : {};
+  if (!res.ok) {
+    throw new ApiError(data.error || "Upload failed. Please try again.", res.status, data.code);
+  }
+  return data as T;
+}

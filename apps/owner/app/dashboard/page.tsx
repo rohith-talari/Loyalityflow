@@ -5,7 +5,13 @@ import { ApiError, ownerFetch } from "../../lib/api";
 import { LoadingPanel, OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
-  user: { email: string; role: string; salon_id: string | null };
+  user: {
+    email: string;
+    role: string;
+    salon_id: string | null;
+    email_verified?: boolean;
+    needs_email_verification?: boolean;
+  };
   salons: { id: string; name: string; timezone: string }[];
 };
 
@@ -125,6 +131,13 @@ export default function DashboardPage() {
             ))}
           </select>
         </label>
+      )}
+
+      {me?.user.needs_email_verification && (
+        <p className="toast" role="status" style={{ borderColor: "var(--accent-amber)" }}>
+          Please verify your salon email address. Your counter QR keeps working meanwhile.{" "}
+          <Link href="/verify-email">Verify email →</Link>
+        </p>
       )}
 
       {error && (

@@ -5,11 +5,17 @@ from uuid import UUID
 from zoneinfo import ZoneInfo
 from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import select
+from .audit import record_audit
 from .auth import current_staff, require_staff
+from .db_rls import (
+    lookup_salon_by_kiosk_hash,
+    salon_exists_active,
+    set_tenant_context,
+)
 from .extensions import db
 from .idempotency import InvalidIdempotencyKeyError, read_idempotency_key
 from .loyalty_service import LoyaltyError, scan_to_stamp_atomic, void_stamp_atomic
-from .models import AuditLog, Customer, LoyaltyProgram, ReferralAward, Reward, Salon, Visit
+from .models import AuditLog, Customer, LoyaltyProgram, ReferralAward, Reward, Salon, Visit, utcnow
 from .qr_service import (
     ensure_daily_qr,
     qr_png_data_uri,
@@ -17,6 +23,7 @@ from .qr_service import (
     salon_today,
 )
 from .rate_limit import rate_limit
+from .security import constant_time_equal, generate_kiosk_token, token_hash, verify_kiosk_token
 
 api = Blueprint("api", __name__, url_prefix="/api")
 
@@ -52,19 +59,7 @@ def get_salon(salon_id) -> Salon | None:
     return salon if salon and salon.is_active else None
 
 
-@api.get("/public/default-salon")
-def default_salon():
-    """Return the active default salon (prefers 'Sharp Studio', else oldest active salon)."""
-    salon = (
-        Salon.query.filter_by(is_active=True, name="Sharp Studio")
-        .order_by(Salon.created_at.asc())
-        .first()
-    )
-    if not salon:
-        salon = Salon.query.filter_by(is_active=True).order_by(Salon.created_at.asc()).first()
-    if not salon:
-        return error("No active salon provisioned", 404)
-    return jsonify({"salon_id": str(salon.id), "name": salon.name, "timezone": salon.timezone})
+# Public default-salon discovery endpoint removed in Step 4 (no public salon listing or default salon leak).
 
 
 def _customer_base_url() -> str:
@@ -77,6 +72,9 @@ def _customer_base_url() -> str:
 
 @api.get("/salons/<salon_id>/public")
 def salon_public(salon_id):
+    if not salon_exists_active(salon_id):
+        return error("Salon not found", 404)
+    set_tenant_context(salon_id)
     salon = get_salon(salon_id)
     if not salon:
         return error("Salon not found", 404)
@@ -104,11 +102,38 @@ def salon_public(salon_id):
     )
 
 
-@api.get("/salons/<salon_id>/display-qr")
-def display_qr(salon_id):
-    salon = get_salon(salon_id)
-    if not salon:
-        return error("Salon not found", 404)
+def _owner_base_url() -> str:
+    return str(
+        current_app.config.get("PUBLIC_OWNER_BASE_URL")
+        or current_app.config.get("PUBLIC_FRONTEND_BASE_URL")
+        or ""
+    ).strip().rstrip("/")
+
+
+def _read_kiosk_token() -> str:
+    return str(request.args.get("kiosk") or request.headers.get("X-Kiosk-Token") or "").strip()
+
+
+def _resolve_kiosk_salon(raw_kiosk: str) -> Salon | None:
+    payload = verify_kiosk_token(current_app.config["SECRET_KEY"], raw_kiosk)
+    if not payload:
+        return None
+    cand_hash = token_hash(raw_kiosk)
+    hit = lookup_salon_by_kiosk_hash(cand_hash)
+    if not hit or not hit["is_active"] or str(hit["id"]) != str(payload["sid"]):
+        return None
+    set_tenant_context(hit["id"])
+    salon = db.session.get(Salon, hit["id"])
+    if not salon or not salon.is_active or not salon.kiosk_token_hash:
+        set_tenant_context(None)
+        return None
+    if not constant_time_equal(salon.kiosk_token_hash, cand_hash):
+        set_tenant_context(None)
+        return None
+    return salon
+
+
+def _build_display_qr_response(salon: Salon):
     cust_base = _customer_base_url()
     if not cust_base:
         return error(
@@ -158,6 +183,171 @@ def display_qr(salon_id):
     )
 
 
+def _session_owner_guard(*roles):
+    actor = current_staff()
+    if not actor:
+        err_msg = getattr(g, "auth_error", None)
+        if err_msg and "CSRF" in err_msg:
+            return None, None, error(err_msg, 403, "csrf_failed")
+        return None, None, error(err_msg or "Authentication required", 401, "unauthorized")
+    if not actor.salon_id:
+        return None, None, error("Use a salon staff account for this endpoint", 400, "salon_required")
+    if roles and actor.role not in roles:
+        return None, None, error("Owner or manager access required", 403, "forbidden")
+    salon = db.session.get(Salon, actor.salon_id)
+    if not salon or not salon.is_active:
+        return None, None, error("Salon not found", 404)
+    return actor, salon, None
+
+
+@api.get("/kiosk/display-qr")
+def kiosk_display_qr():
+    """Reception tablet display QR endpoint authenticated solely by a signed, revocable hashed kiosk link."""
+    raw_kiosk = _read_kiosk_token()
+    if not raw_kiosk:
+        return error("Kiosk link token required", 401, "kiosk_token_required")
+    salon = _resolve_kiosk_salon(raw_kiosk)
+    if not salon:
+        return error("This kiosk link is invalid or has been revoked.", 401, "kiosk_token_invalid")
+    return _build_display_qr_response(salon)
+
+
+@api.get("/owner/display-qr")
+def owner_display_qr():
+    """Session-only display QR endpoint (ignores any browser-supplied salon_id)."""
+    _, salon, err = _session_owner_guard()
+    if err:
+        return err
+    return _build_display_qr_response(salon)
+
+
+@api.get("/salons/<salon_id>/display-qr")
+def display_qr(salon_id):
+    """Display QR accessible via authenticated staff session for this salon OR a valid hashed kiosk link."""
+    raw_kiosk = _read_kiosk_token()
+    if raw_kiosk:
+        salon = _resolve_kiosk_salon(raw_kiosk)
+        if not salon:
+            return error("This kiosk link is invalid or has been revoked.", 401, "kiosk_token_invalid")
+        if str(salon.id) != str(salon_id):
+            return error("Kiosk link does not belong to this salon.", 403, "forbidden")
+        return _build_display_qr_response(salon)
+
+    _, err = auth_guard(salon_id)
+    if err:
+        return err
+    salon = get_salon(salon_id)
+    if not salon:
+        return error("Salon not found", 404)
+    return _build_display_qr_response(salon)
+
+
+def _kiosk_status_payload(salon: Salon) -> dict:
+    return {
+        "enabled": bool(salon.kiosk_token_hash),
+        "created_at": salon.kiosk_token_created_at.isoformat() if salon.kiosk_token_created_at else None,
+    }
+
+
+def _generate_kiosk_payload(staff, salon: Salon):
+    raw_token = generate_kiosk_token(current_app.config["SECRET_KEY"], str(salon.id))
+    now = utcnow()
+    salon.kiosk_token_hash = token_hash(raw_token)
+    salon.kiosk_token_created_at = now
+    record_audit(
+        "salon.kiosk_link_generated",
+        salon_id=salon.id,
+        actor_staff_id=staff.id,
+        actor_type="staff",
+        entity_type="salon",
+        entity_id=salon.id,
+    )
+    db.session.commit()
+    owner_base = _owner_base_url()
+    kiosk_path = f"/display?kiosk={raw_token}"
+    kiosk_url = f"{owner_base}{kiosk_path}" if owner_base else kiosk_path
+    return jsonify(
+        {
+            "enabled": True,
+            "kiosk_url": kiosk_url,
+            "kiosk_path": kiosk_path,
+            "created_at": now.isoformat(),
+        }
+    ), 201
+
+
+def _revoke_kiosk_payload(staff, salon: Salon):
+    salon.kiosk_token_hash = None
+    salon.kiosk_token_created_at = None
+    record_audit(
+        "salon.kiosk_link_revoked",
+        salon_id=salon.id,
+        actor_staff_id=staff.id,
+        actor_type="staff",
+        entity_type="salon",
+        entity_id=salon.id,
+    )
+    db.session.commit()
+    return jsonify({"enabled": False, "created_at": None})
+
+
+@api.get("/owner/kiosk-link")
+def owner_get_kiosk_link():
+    _, salon, err = _session_owner_guard("owner", "manager")
+    if err:
+        return err
+    return jsonify(_kiosk_status_payload(salon))
+
+
+@api.post("/owner/kiosk-link")
+def owner_generate_kiosk_link():
+    staff, salon, err = _session_owner_guard("owner", "manager")
+    if err:
+        return err
+    return _generate_kiosk_payload(staff, salon)
+
+
+@api.delete("/owner/kiosk-link")
+def owner_revoke_kiosk_link():
+    staff, salon, err = _session_owner_guard("owner", "manager")
+    if err:
+        return err
+    return _revoke_kiosk_payload(staff, salon)
+
+
+@api.get("/salons/<salon_id>/kiosk-link")
+def salon_get_kiosk_link(salon_id):
+    _, err = auth_guard(salon_id, "owner", "manager")
+    if err:
+        return err
+    salon = get_salon(salon_id)
+    if not salon:
+        return error("Salon not found", 404)
+    return jsonify(_kiosk_status_payload(salon))
+
+
+@api.post("/salons/<salon_id>/kiosk-link")
+def salon_generate_kiosk_link(salon_id):
+    staff, err = auth_guard(salon_id, "owner", "manager")
+    if err:
+        return err
+    salon = get_salon(salon_id)
+    if not salon:
+        return error("Salon not found", 404)
+    return _generate_kiosk_payload(staff, salon)
+
+
+@api.delete("/salons/<salon_id>/kiosk-link")
+def salon_revoke_kiosk_link(salon_id):
+    staff, err = auth_guard(salon_id, "owner", "manager")
+    if err:
+        return err
+    salon = get_salon(salon_id)
+    if not salon:
+        return error("Salon not found", 404)
+    return _revoke_kiosk_payload(staff, salon)
+
+
 @api.post("/customer/scan")
 @rate_limit(30, 60, prefix="customer_scan")
 def customer_scan():
@@ -172,7 +362,15 @@ def customer_scan():
         return error(err_msg or "Please sign in to collect your stamp.", 401, "unauthorized")
 
     data = request.get_json(silent=True) or {}
-    salon = get_salon(data.get("salon_id") or customer.salon_id)
+    raw_salon_id = data.get("salon_id")
+    if raw_salon_id not in (None, ""):
+        try:
+            target_sid = UUID(str(raw_salon_id))
+        except (ValueError, TypeError):
+            return error("salon_id and qr_token are required", 400, "missing_qr")
+        if target_sid != customer.salon_id:
+            return error("Your account belongs to a different salon", 403, "salon_mismatch")
+    salon = get_salon(customer.salon_id)
     qr_token = str(data.get("qr_token") or data.get("token") or data.get("daily_token") or "").strip()
     if not salon or not qr_token:
         return error("salon_id and qr_token are required", 400, "missing_qr")
@@ -246,6 +444,14 @@ def list_checkins(salon_id):
         for ra in ReferralAward.query.filter(ReferralAward.source_visit_id.in_(visit_ids)).all():
             refs_by_visit.add(ra.source_visit_id)
 
+    from .models import SalonService
+
+    service_ids = {v.service_id for v, _ in q if v.service_id}
+    service_names = (
+        {s.id: s.name for s in SalonService.query.filter(SalonService.id.in_(service_ids)).all()}
+        if service_ids
+        else {}
+    )
     items = []
     for v, c in q:
         items.append(
@@ -258,6 +464,8 @@ def list_checkins(salon_id):
                 "stamps_balance": c.stamps_balance,
                 "lifetime_stamps": c.lifetime_stamps,
                 "status": v.status,
+                "service_id": str(v.service_id) if v.service_id else None,
+                "service_name": service_names.get(v.service_id) if v.service_id else None,
                 "distance_meters": round(v.distance_meters, 1) if v.distance_meters is not None else None,
                 "accuracy_meters": round(v.accuracy_meters, 1) if v.accuracy_meters is not None else None,
                 "stamped_at": v.stamped_at.isoformat(),

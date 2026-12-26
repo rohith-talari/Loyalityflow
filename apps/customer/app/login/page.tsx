@@ -1,7 +1,7 @@
 "use client";
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
-import { customerFetch, fetchDefaultSalonId, readPendingScan, savePendingScan } from "../../lib/api";
+import { customerFetch, readPendingScan, savePendingScan } from "../../lib/api";
 import { CustomerShell, friendlyAuthError } from "../../lib/ui";
 
 type Mode = "login" | "claim";
@@ -36,11 +36,6 @@ export default function LoginPage() {
 
     if (explicitSalon) {
       setSalonId(explicitSalon);
-    } else {
-      fetchDefaultSalonId().then((sid) => {
-        setSalonId(sid);
-        if (sid && explicitQrToken) savePendingScan(sid, explicitQrToken);
-      });
     }
   }, []);
 
@@ -63,7 +58,7 @@ export default function LoginPage() {
             })
           : await customerFetch<{ email_masked: string; salon_id?: string }>("/api/customer/auth/login/request-code", {
               skipRefresh: true,
-              body: { salon_id: salonId, email },
+              body: salonId ? { salon_id: salonId, email } : { email },
             });
       if (res.salon_id) {
         setSalonId(res.salon_id);
@@ -87,8 +82,13 @@ export default function LoginPage() {
       const body =
         mode === "claim"
           ? { token: claimToken, code: code.trim(), purpose: "claim" }
-          : { salon_id: salonId, email, code: code.trim(), purpose: "login" };
-      await customerFetch("/api/customer/auth/verify-code", { skipRefresh: true, body });
+          : salonId
+            ? { salon_id: salonId, email, code: code.trim(), purpose: "login" }
+            : { email, code: code.trim(), purpose: "login" };
+      const verified = await customerFetch<{ customer: object | null; salons?: { salon_id: string }[] }>(
+        "/api/customer/auth/verify-code",
+        { skipRefresh: true, body }
+      );
       const saved = readPendingScan();
       const targetSalon = salonId || saved?.salonId || "";
       const targetToken = qrToken || saved?.qrToken || "";
@@ -97,7 +97,11 @@ export default function LoginPage() {
         window.location.href = `/scan?salon=${encodeURIComponent(targetSalon)}&token=${encodeURIComponent(targetToken)}`;
         return;
       }
-      window.location.href = "/card";
+      if (!verified.customer) {
+        window.location.href = "/my-salons";
+        return;
+      }
+      window.location.href = (verified.salons?.length ?? 0) > 1 ? "/my-salons" : "/card";
     } catch (err) {
       setError(friendlyAuthError(err));
     } finally {
@@ -186,14 +190,20 @@ export default function LoginPage() {
               />
             </label>
           )}
-          <button className="button lg" disabled={busy || (mode === "login" && !salonId)}>
+          <button className="button lg" disabled={busy}>
             {busy ? "Sending code…" : "Send 6-digit code"}
           </button>
           <p className="muted small" style={{ textAlign: "center", marginBottom: 0, marginTop: 14 }}>
-            New here?{" "}
-            <Link href={joinHref} className="inline-link">
-              Create account
-            </Link>
+            {salonId ? (
+              <>
+                New here?{" "}
+                <Link href={joinHref} className="inline-link">
+                  Create account
+                </Link>
+              </>
+            ) : (
+              "New customer? Scan your salon's counter QR to join."
+            )}
           </p>
         </form>
       ) : (

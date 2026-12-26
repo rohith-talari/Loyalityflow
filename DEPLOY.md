@@ -33,11 +33,18 @@ On **`loyaltyflow-api`**:
 - `PUBLIC_FRONTEND_BASE_URL` → `https://loyaltyflow-customer.onrender.com`
 - `PUBLIC_OWNER_BASE_URL` → `https://loyaltyflow-owner.onrender.com`
 - `FRONTEND_ORIGINS` → `https://loyaltyflow-customer.onrender.com,https://loyaltyflow-owner.onrender.com` (exact comma-separated `https://` origins, **no trailing slashes**, no `*`)
-- **SMTP settings (required for customer email OTP sign-in/signup):**
-  - `SMTP_HOST` (e.g. `smtp.resend.com`, `smtp.sendgrid.net`, `smtp.gmail.com`, or Postmark SMTP)
-  - `SMTP_PORT` (`587` with `SMTP_USE_TLS=true`, or `465` with `SMTP_USE_SSL=true` & `SMTP_USE_TLS=false`)
-  - `SMTP_FROM` (verified sender address, e.g. `noreply@yourdomain.com`)
-  - `SMTP_USER` / `SMTP_PASSWORD` (SMTP username & API key / app password)
+- **Brevo HTTPS email API (required in production — startup fails closed if missing):**
+  - `EMAIL_PROVIDER` → `brevo` (pluggable interface; `smtp` is optional fallback, `dev` is forbidden in production)
+  - `BREVO_API_KEY` → your Brevo v3 API key
+  - `EMAIL_FROM` → your verified sender email address in Brevo (e.g. `noreply@yourdomain.com`)
+  - `EMAIL_FROM_NAME` → `LoyaltyFlow` (salon updates use each salon's name as display name and the salon's email as `Reply-To`)
+  - `EMAIL_DAILY_GLOBAL_LIMIT` → `300` (adjust to your Brevo plan)
+  - `EMAIL_OTP_RESERVED_DAILY` → `100` (reserved headroom strictly for login/signup/verification codes so salon updates never block sign-in)
+- **PostgreSQL RLS runtime role (required in production — app refuses superuser/`BYPASSRLS`):**
+  - `MIGRATION_DATABASE_URL` → owner connection string used only during startup `db upgrade` / `ensure_app_role.py`
+  - `APP_DB_USER` → `loyalty_app`
+  - `APP_DB_PASSWORD` → strong random secret (never put passwords in migrations)
+  - `DATABASE_URL` → `postgresql+psycopg://loyalty_app:<APP_DB_PASSWORD>@<host>:5432/<db>` (non-superuser, `NOBYPASSRLS`)
 
 On **`loyaltyflow-customer`**:
 - `API_PROXY_URL` → `https://loyaltyflow-api.onrender.com` (no trailing slash)

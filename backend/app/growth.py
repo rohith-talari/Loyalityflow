@@ -5,6 +5,15 @@ from flask import Blueprint, Response, current_app, jsonify, request
 from sqlalchemy import String, cast, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from .audit import record_audit
+from .db_rls import (
+    find_salons_for_opt_out,
+    lookup_customer_by_token_hash,
+    member_code_exists,
+    referral_code_exists,
+    salon_exists_active,
+    set_tenant_context,
+    tenant_context,
+)
 from .extensions import db
 from .idempotency import InvalidIdempotencyKeyError, read_idempotency_key
 from .loyalty_service import (
@@ -82,6 +91,7 @@ def _suppress_queued_messages(customer_id, reason: str, now) -> int:
 def _apply_opt_out(profile: CustomerProfile, *, source: str, reason: str, actor_staff=None, note: str | None = None) -> int:
     now = utcnow()
     profile.marketing_ok = False
+    profile.sms_ok = False
     profile.opted_out_at = now
     profile.opt_out_reason = reason[:160]
     suppressed = _suppress_queued_messages(profile.customer_id, reason, now)
@@ -116,8 +126,12 @@ def _lookup_customer_by_token(raw_token: str) -> Customer | None:
     parsed = parse_member_qr_input(raw_token)
     if not parsed.token:
         return None
-    customer = Customer.query.filter_by(member_token_hash=token_hash(parsed.token), is_active=True).first()
-    if not customer:
+    hit = lookup_customer_by_token_hash(token_hash(parsed.token))
+    if not hit:
+        return None
+    set_tenant_context(hit["salon_id"])
+    customer = db.session.get(Customer, hit["customer_id"])
+    if not customer or not customer.is_active:
         return None
     if parsed.salon_id and parsed.salon_id != str(customer.salon_id):
         return None
@@ -130,7 +144,7 @@ def _lookup_customer_by_token(raw_token: str) -> Customer | None:
 
 def _unique_member_code(salon_name: str) -> str:
     code = generate_member_code(salon_name)
-    while Customer.query.filter_by(member_code=code).first():
+    while member_code_exists(code):
         code = generate_member_code(salon_name)
     return code
 
@@ -138,139 +152,10 @@ def _unique_member_code(salon_name: str) -> str:
 @growth.post("/api/salons/<salon_id>/join")
 @rate_limit(20, 300, prefix="join")
 def join(salon_id):
-    salon = get_salon(salon_id)
-    if not salon:
-        return error("Salon not found", 404)
-    data = _body()
-    name = str(data.get("name", "")).strip()
-    email = str(data.get("email", "")).strip().lower()
-    phone = str(data.get("phone", "") or "").strip()[:32] or None
-    if not name or "@" not in email or "." not in email.split("@")[-1] or len(name) > 160 or len(email) > 255:
-        return error("Enter your name and a valid email address")
-    if data.get("terms_accepted", True) is not True:
-        return error("Please accept the loyalty program terms to continue")
-
-    birthday = None
-    if data.get("birthday"):
-        try:
-            birthday = date.fromisoformat(str(data["birthday"]))
-        except (ValueError, TypeError):
-            return error("Birthday is not a valid date (YYYY-MM-DD)")
-
-    if CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first():
-        return error("This email already has a card at this salon. Ask staff to reissue it if lost.", 409)
-
-    ref_code_input = str(data.get("ref") or "").strip().upper()
-    referrer = None
-    if ref_code_input:
-        candidate = CustomerProfile.query.filter_by(salon_id=salon.id, referral_code=ref_code_input).first()
-        if candidate and candidate.email != email:
-            referrer = candidate
-
-    now = utcnow()
-    marketing_ok = data.get("marketing_ok") is True
-    token = new_token(32)
-    member_code = _unique_member_code(salon.name)
-    customer = Customer(
-        salon_id=salon.id,
-        member_code=member_code,
-        display_name=name,
-        member_token_hash=token_hash(token),
-        stamps_balance=0,
-        lifetime_stamps=0,
-        loyalty_badge="Bronze",
-    )
-    db.session.add(customer)
-    db.session.flush()
-
-    ref_code = new_referral_code(8)
-    while CustomerProfile.query.filter_by(referral_code=ref_code).first():
-        ref_code = new_referral_code(8)
-
-    db.session.add(
-        CustomerProfile(
-            customer_id=customer.id,
-            salon_id=salon.id,
-            email=email,
-            phone=phone,
-            birthday=birthday,
-            marketing_ok=marketing_ok,
-            opted_out_at=None,
-            terms_accepted_at=now,
-            privacy_version=salon.privacy_policy_version,
-            referral_code=ref_code,
-            referred_by=referrer.customer_id if referrer else None,
-        )
-    )
-    ip_hashed = hash_ip(client_ip(), current_app.config["SECRET_KEY"])
-    ua = (request.headers.get("User-Agent") or "")[:255] or None
-    db.session.add(
-        CustomerBadge(
-            customer_id=customer.id,
-            salon_id=salon.id,
-            badge="Bronze",
-            unlocked_at=now,
-        )
-    )
-    db.session.add(
-        ConsentRecord(
-            salon_id=salon.id,
-            customer_id=customer.id,
-            channel="terms",
-            purpose="loyalty_terms",
-            action="accepted",
-            source="join_form",
-            policy_version=salon.privacy_policy_version,
-            ip_hash=ip_hashed,
-            user_agent=ua,
-            created_at=now,
-        )
-    )
-    db.session.add(
-        ConsentRecord(
-            salon_id=salon.id,
-            customer_id=customer.id,
-            channel="email",
-            purpose="marketing",
-            action="opt_in" if marketing_ok else "opt_out",
-            source="join_form",
-            policy_version=salon.privacy_policy_version,
-            note="Joined with email preference",
-            ip_hash=ip_hashed,
-            user_agent=ua,
-            created_at=now,
-        )
-    )
-    record_audit(
-        "customer.joined",
-        salon_id=salon.id,
-        actor_type="customer",
-        entity_type="customer",
-        entity_id=customer.id,
-        metadata={
-            "member_code": customer.member_code,
-            "loyalty_badge": customer.loyalty_badge,
-            "marketing_ok": marketing_ok,
-            "referred": bool(referrer),
-        },
-    )
-    try:
-        db.session.commit()
-    except IntegrityError:
-        db.session.rollback()
-        return error("This email already has a card at this salon.", 409)
-    return (
-        jsonify(
-            {
-                "customer_id": str(customer.id),
-                "member_code": customer.member_code,
-                "loyalty_badge": customer.loyalty_badge,
-                "token": token,
-                "card_url": f"{_base_url()}/card#{token}",
-                "referral_code": ref_code,
-            }
-        ),
-        201,
+    return error(
+        "Direct unverified join is disabled. Please sign up with your email verification code.",
+        410,
+        "legacy_join_disabled",
     )
 
 
@@ -796,6 +681,7 @@ def unsubscribe():
     except ValueError:
         return error("Invalid unsubscribe token payload", 400)
 
+    set_tenant_context(salon_id)
     profile = CustomerProfile.query.filter_by(customer_id=customer_id, salon_id=salon_id).first()
     if not profile:
         return error("Subscription record not found", 404)
@@ -834,28 +720,36 @@ def opt_out_webhook():
     if not email and not phone:
         return error("email or phone is required", 400)
 
-    query = CustomerProfile.query
+    target_salons: list[uuid.UUID]
     if salon_id_raw:
         try:
-            query = query.filter(CustomerProfile.salon_id == uuid.UUID(str(salon_id_raw)))
+            target_salons = [uuid.UUID(str(salon_id_raw))]
         except ValueError:
             return error("Invalid salon_id", 400)
-    if email:
-        query = query.filter(CustomerProfile.email == email)
     else:
-        query = query.filter(CustomerProfile.phone == phone)
+        target_salons = find_salons_for_opt_out(email=email, phone=phone)
 
-    profiles = query.all()
+    matched_profiles = 0
     total_suppressed = 0
-    for profile in profiles:
-        total_suppressed += _apply_opt_out(
-            profile,
-            source="webhook_stop",
-            reason=f"webhook:{first_word}",
-            note=keyword[:200],
-        )
-    db.session.commit()
-    return jsonify({"status": "processed", "matched_profiles": len(profiles), "suppressed_messages": total_suppressed})
+    for sid in target_salons:
+        with tenant_context(sid):
+            query = CustomerProfile.query.filter(CustomerProfile.salon_id == sid)
+            if email:
+                query = query.filter(CustomerProfile.email == email)
+            else:
+                query = query.filter(CustomerProfile.phone == phone)
+            profiles = query.all()
+            matched_profiles += len(profiles)
+            for profile in profiles:
+                total_suppressed += _apply_opt_out(
+                    profile,
+                    source="webhook_stop",
+                    reason=f"webhook:{first_word}",
+                    note=keyword[:200],
+                )
+            if profiles:
+                db.session.commit()
+    return jsonify({"status": "processed", "matched_profiles": matched_profiles, "suppressed_messages": total_suppressed})
 
 
 # ---------- Authenticated Customer Self-Service Routes (lfc_* cookies / customer JWT) ----------
@@ -871,6 +765,43 @@ def _customer_guard():
             return None, error(err_msg, 403, "csrf_failed")
         return None, error(err_msg or "Customer authentication required", 401, "unauthorized")
     return customer, None
+
+
+@growth.get("/api/customer/my-salons")
+def customer_my_salons():
+    """List ONLY salons the authenticated email account has joined (backed by RLS lf_my_salons())."""
+    from flask import g
+    from .customer_auth import current_account
+    from .db_rls import my_salons_rows
+
+    account = current_account()
+    if not account:
+        err_msg = getattr(g, "customer_auth_error", None)
+        if err_msg and "CSRF" in err_msg:
+            return error(err_msg, 403, "csrf_failed")
+        return error(err_msg or "Customer authentication required", 401, "unauthorized")
+    active_sid = getattr(g, "current_salon_id_claim", None)
+    rows = my_salons_rows(account.id)
+    return jsonify(
+        {
+            "account_id": str(account.id),
+            "email": account.email,
+            "active_salon_id": active_sid,
+            "salons": [
+                {
+                    "salon_id": str(r["salon_id"]),
+                    "salon_name": r["salon_name"],
+                    "salon_timezone": r["salon_timezone"],
+                    "customer_id": str(r["customer_id"]),
+                    "member_code": r["member_code"],
+                    "stamps_balance": int(r["stamps_balance"]),
+                    "lifetime_stamps": int(r["lifetime_stamps"]),
+                    "loyalty_badge": r["loyalty_badge"],
+                }
+                for r in rows
+            ],
+        }
+    )
 
 
 @growth.get("/api/customer/card")
@@ -921,6 +852,19 @@ def customer_card_me():
         .all()
     )
     referral_count = ReferralAward.query.filter_by(referrer_customer_id=customer.id).count()
+    from .models import SalonService, SalonUpdate
+
+    public_updates = (
+        SalonUpdate.query.filter_by(salon_id=salon.id, is_public=True)
+        .order_by(SalonUpdate.created_at.desc())
+        .limit(3)
+        .all()
+    )
+    service_options = (
+        SalonService.query.filter_by(salon_id=salon.id, is_active=True)
+        .order_by(SalonService.category.asc(), SalonService.sort_order.asc(), SalonService.name.asc())
+        .all()
+    )
     return jsonify(
         {
             "customer_id": str(customer.id),
@@ -977,6 +921,16 @@ def customer_card_me():
             else None,
             "referral_count": referral_count,
             "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
+            "sms_ok": bool(profile.sms_ok and profile.opted_out_at is None) if profile else False,
+            "preferred_service_id": str(profile.preferred_service_id) if (profile and profile.preferred_service_id) else None,
+            "services": [
+                {"id": str(s.id), "name": s.name, "reminder_days": s.reminder_days}
+                for s in service_options
+            ],
+            "public_updates": [
+                {"id": str(u.id), "title": u.title, "body": u.body, "created_at": u.created_at.isoformat()}
+                for u in public_updates
+            ],
             "opted_out_at": profile.opted_out_at.isoformat() if (profile and profile.opted_out_at) else None,
         }
     )
@@ -1075,12 +1029,28 @@ def customer_profile_update():
                 profile.birthday = date.fromisoformat(str(raw_b))
             except (ValueError, TypeError):
                 return error("Birthday must be YYYY-MM-DD")
+    if "preferred_service_id" in data:
+        raw_sid = data["preferred_service_id"]
+        if raw_sid in (None, ""):
+            profile.preferred_service_id = None
+        else:
+            from .models import SalonService
+
+            try:
+                svc_uuid = uuid.UUID(str(raw_sid))
+            except ValueError:
+                return error("Invalid preferred_service_id")
+            svc = SalonService.query.filter_by(id=svc_uuid, salon_id=customer.salon_id, is_active=True).first()
+            if not svc:
+                return error("Selected service not found", 404)
+            profile.preferred_service_id = svc.id
     db.session.commit()
     return jsonify(
         {
             "name": customer.display_name,
             "phone": profile.phone,
             "birthday": profile.birthday.isoformat() if profile.birthday else None,
+            "preferred_service_id": str(profile.preferred_service_id) if profile.preferred_service_id else None,
         }
     )
 
@@ -1095,20 +1065,70 @@ def customer_preferences_me():
     if not profile:
         return error("Customer profile not found", 404)
     data = _body()
-    if "marketing_ok" not in data or type(data["marketing_ok"]) is not bool:
+    has_email = "marketing_ok" in data
+    has_sms = "sms_ok" in data
+    if not has_email and not has_sms:
+        return error("marketing_ok or sms_ok boolean is required")
+    if has_email and type(data["marketing_ok"]) is not bool:
         return error("marketing_ok boolean is required")
-    if data["marketing_ok"]:
-        now = utcnow()
-        profile.marketing_ok = True
-        profile.opted_out_at = None
-        profile.opt_out_reason = None
+    if has_sms and type(data["sms_ok"]) is not bool:
+        return error("sms_ok boolean is required")
+    if has_sms and data["sms_ok"] and not profile.phone:
+        return error("Add a phone number to your profile before turning on SMS reminders.")
+
+    now = utcnow()
+    suppressed = 0
+    if has_email:
+        if data["marketing_ok"]:
+            profile.marketing_ok = True
+            profile.opted_out_at = None
+            profile.opt_out_reason = None
+            db.session.add(
+                ConsentRecord(
+                    salon_id=profile.salon_id,
+                    customer_id=customer.id,
+                    channel="email",
+                    purpose="marketing",
+                    action="opt_in",
+                    source="customer_profile",
+                    policy_version=profile.privacy_version,
+                    ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
+                    user_agent=(request.headers.get("User-Agent") or "")[:255] or None,
+                    created_at=now,
+                )
+            )
+        else:
+            if has_sms and data["sms_ok"] is True:
+                profile.marketing_ok = False
+                db.session.add(
+                    ConsentRecord(
+                        salon_id=profile.salon_id,
+                        customer_id=customer.id,
+                        channel="email",
+                        purpose="marketing",
+                        action="opt_out",
+                        source="customer_profile",
+                        policy_version=profile.privacy_version,
+                        ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
+                        user_agent=(request.headers.get("User-Agent") or "")[:255] or None,
+                        created_at=now,
+                    )
+                )
+            else:
+                suppressed = _apply_opt_out(profile, source="customer_profile", reason="customer_self_opt_out")
+
+    if has_sms:
+        profile.sms_ok = data["sms_ok"]
+        if data["sms_ok"]:
+            profile.opted_out_at = None
+            profile.opt_out_reason = None
         db.session.add(
             ConsentRecord(
                 salon_id=profile.salon_id,
                 customer_id=customer.id,
-                channel="email",
-                purpose="marketing",
-                action="opt_in",
+                channel="sms",
+                purpose="reminders_and_updates",
+                action="opt_in" if data["sms_ok"] else "opt_out",
                 source="customer_profile",
                 policy_version=profile.privacy_version,
                 ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
@@ -1116,13 +1136,11 @@ def customer_preferences_me():
                 created_at=now,
             )
         )
-        suppressed = 0
-    else:
-        suppressed = _apply_opt_out(profile, source="customer_profile", reason="customer_self_opt_out")
     db.session.commit()
     return jsonify(
         {
             "marketing_ok": profile.marketing_ok,
+            "sms_ok": profile.sms_ok,
             "opted_out_at": profile.opted_out_at.isoformat() if profile.opted_out_at else None,
             "suppressed_messages": suppressed,
         }

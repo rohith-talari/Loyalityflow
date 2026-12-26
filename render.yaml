@@ -34,15 +34,18 @@ services:
       - { key: PUBLIC_FRONTEND_BASE_URL, sync: false }
       - { key: FRONTEND_ORIGINS, sync: false }
       - { key: PUBLIC_API_BASE_URL, sync: false }
-      # SMTP settings required for emailed customer one-time verification codes (and optional campaigns).
-      - { key: SMTP_HOST, sync: false }
-      - { key: SMTP_PORT, value: "587" }
-      - { key: SMTP_USE_TLS, value: "true" }
-      - { key: SMTP_USE_SSL, value: "false" }
-      - { key: SMTP_FROM, sync: false }
-      - { key: SMTP_FROM_NAME, value: "LoyaltyFlow" }
-      - { key: SMTP_USER, sync: false }
-      - { key: SMTP_PASSWORD, sync: false }
+      # Brevo HTTPS API (required in production; startup refuses missing key/sender or dev logging).
+      - { key: EMAIL_PROVIDER, value: "brevo" }
+      - { key: BREVO_API_KEY, sync: false }
+      - { key: EMAIL_FROM, sync: false }
+      - { key: EMAIL_FROM_NAME, value: "LoyaltyFlow" }
+      - { key: EMAIL_DAILY_GLOBAL_LIMIT, value: "300" }
+      - { key: EMAIL_OTP_RESERVED_DAILY, value: "100" }
+      # Separate NOBYPASSRLS runtime role password (set MIGRATION_DATABASE_URL to owner DB URL;
+      # set DATABASE_URL to loyalty_app connection string using APP_DB_PASSWORD).
+      - { key: MIGRATION_DATABASE_URL, fromDatabase: { name: loyaltyflow-db, property: connectionString } }
+      - { key: APP_DB_USER, value: "loyalty_app" }
+      - { key: APP_DB_PASSWORD, generateValue: true }
       - { key: OPT_OUT_WEBHOOK_SECRET, generateValue: true }
 
   - type: web

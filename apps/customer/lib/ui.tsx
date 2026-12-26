@@ -38,13 +38,12 @@ export function CustomerShell({
       ),
     },
     {
-      href: "/badges",
-      label: "Badges",
-      match: pathname === "/badges",
+      href: "/menu",
+      label: "Menu",
+      match: pathname === "/menu",
       icon: (
         <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
-          <circle cx="12" cy="9" r="5" />
-          <path d="M8.5 13.5 7 21l5-2.5L17 21l-1.5-7.5" />
+          <path d="M4 6h16M4 12h16M4 18h10" />
         </svg>
       ),
     },
@@ -57,6 +56,17 @@ export function CustomerShell({
           <rect x="3" y="8" width="18" height="13" rx="1" />
           <path d="M12 8v13M3 12h18" />
           <path d="M12 8S9 3 6.5 5.5 12 8 12 8zm0 0s3-5 5.5-2.5S12 8 12 8z" />
+        </svg>
+      ),
+    },
+    {
+      href: "/badges",
+      label: "Badges",
+      match: pathname === "/badges",
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+          <circle cx="12" cy="9" r="5" />
+          <path d="M8.5 13.5 7 21l5-2.5L17 21l-1.5-7.5" />
         </svg>
       ),
     },

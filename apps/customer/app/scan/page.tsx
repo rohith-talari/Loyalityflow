@@ -16,6 +16,7 @@ import { AddToHomeScreen, CustomerShell, Stamps, formatLocalDateTime } from "../
 type ScanResult = {
   already_stamped: boolean;
   member_code: string;
+  salon_id?: string;
   salon_name: string | null;
   timezone: string | null;
   stamps: number;
@@ -459,9 +460,17 @@ export default function ScanPage() {
               </div>
             </div>
 
-            <Link className="button lg" href="/card">
-              View my card
-            </Link>
+            <div style={{ display: "grid", gap: 10 }}>
+              <Link className="button lg" href="/card">
+                View my card
+              </Link>
+              <Link
+                className="button secondary lg"
+                href={`/menu?salon=${encodeURIComponent(result.salon_id || salonId)}`}
+              >
+                View {result.salon_name ? `${result.salon_name} ` : ""}menu
+              </Link>
+            </div>
           </section>
 
           <AddToHomeScreen eligible={showFirstStampOffer} />

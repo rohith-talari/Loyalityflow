@@ -1,25 +1,9 @@
 "use client";
 
 export const API = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
-export const DEFAULT_SALON_ID = process.env.NEXT_PUBLIC_DEFAULT_SALON_ID || "";
 
 const PENDING_SCAN_KEY = "lf_pending_scan";
 const JUST_SIGNED_UP_KEY = "lf_just_signed_up";
-
-let cachedSalonPromise: Promise<string> | null = null;
-
-export function fetchDefaultSalonId(): Promise<string> {
-  if (!cachedSalonPromise) {
-    cachedSalonPromise = fetch(`${API}/api/public/default-salon`, { cache: "no-store" })
-      .then(async (r) => {
-        if (!r.ok) return DEFAULT_SALON_ID;
-        const d = (await r.json()) as { salon_id?: string };
-        return d.salon_id || DEFAULT_SALON_ID;
-      })
-      .catch(() => DEFAULT_SALON_ID);
-  }
-  return cachedSalonPromise;
-}
 
 export type PendingScan = { salonId: string; qrToken: string };
 

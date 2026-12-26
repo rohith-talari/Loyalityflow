@@ -3,6 +3,7 @@ import os
 import click
 from flask import Blueprint, current_app
 from .audit import record_audit
+from .db_rls import list_active_salon_ids, tenant_context
 from .extensions import db
 from .models import LoyaltyProgram, RefreshToken, Salon, Staff, StaffCredential, utcnow
 from .qr_service import ensure_daily_qr
@@ -22,7 +23,9 @@ def _upsert_account(*, email: str, password: str, role: str, full_name: str, sal
         created = True
     cred = db.session.get(StaffCredential, staff.id)
     if not cred:
-        db.session.add(StaffCredential(staff_id=staff.id, email=norm, password_hash=hash_password(password)))
+        db.session.add(
+            StaffCredential(staff_id=staff.id, salon_id=salon_id, email=norm, password_hash=hash_password(password))
+        )
     return staff, created
 
 
@@ -165,8 +168,12 @@ def set_password(email: str, password: str):
 def rotate_qrs():
     """Ensure every active salon has an active daily QR for its current local date."""
     count = 0
-    for salon in Salon.query.filter_by(is_active=True).all():
-        row, _ = ensure_daily_qr(salon)
-        click.echo(f"{salon.id} ({salon.timezone}) -> {row.local_date} [{row.status}]")
-        count += 1
+    for sid in list_active_salon_ids():
+        with tenant_context(sid):
+            salon = db.session.get(Salon, sid)
+            if not salon:
+                continue
+            row, _ = ensure_daily_qr(salon)
+            click.echo(f"{salon.id} ({salon.timezone}) -> {row.local_date} [{row.status}]")
+            count += 1
     click.echo(f"Ensured daily QR for {count} salon(s).")

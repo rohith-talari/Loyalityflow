@@ -3,7 +3,6 @@ import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import {
   customerFetch,
-  fetchDefaultSalonId,
   markJustSignedUp,
   readPendingScan,
   savePendingScan,
@@ -30,6 +29,7 @@ export default function JoinPage() {
   const [refCode, setRefCode] = useState("");
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [marketingOk, setMarketingOk] = useState(false);
+  const [smsOk, setSmsOk] = useState(false);
   const [codeSent, setCodeSent] = useState(false);
   const [maskedEmail, setMaskedEmail] = useState("");
   const [code, setCode] = useState("");
@@ -47,9 +47,9 @@ export default function JoinPage() {
     if (explicitSalon && explicitToken) savePendingScan(explicitSalon, explicitToken);
 
     const init = async () => {
-      const sid = explicitSalon || (await fetchDefaultSalonId());
+      const sid = explicitSalon;
       if (!sid) {
-        setError("Open the QR code from your salon to join.");
+        setError("Scan the QR code at your salon's counter to join.");
         return;
       }
       setSalonId(sid);
@@ -88,6 +88,7 @@ export default function JoinPage() {
           ref: refCode.trim() || undefined,
           terms_accepted: termsAccepted,
           marketing_ok: marketingOk,
+          sms_ok: smsOk && Boolean(phone.trim()),
         },
       });
       setMaskedEmail(res.email_masked);
@@ -136,6 +137,13 @@ export default function JoinPage() {
       <div className="reward-banner">
         <strong>{salon?.reward_name ?? "A free reward"}</strong> after{" "}
         <strong>{salon?.stamps_required ?? 8}</strong> visits • Bronze badge on signup
+        {salonId && (
+          <div style={{ marginTop: 6 }}>
+            <Link className="inline-link small" href={`/menu?salon=${encodeURIComponent(salonId)}`}>
+              See services &amp; prices →
+            </Link>
+          </div>
+        )}
       </div>
 
       {notice && (
@@ -190,23 +198,35 @@ export default function JoinPage() {
           </label>
           <label className="check">
             <input type="checkbox" checked={marketingOk} onChange={(e) => setMarketingOk(e.target.checked)} />
-            <span>Email me birthday offers (optional).</span>
+            <span>Email me haircut reminders &amp; salon updates (optional).</span>
           </label>
 
           <details className="details-optional">
-            <summary>+ Add phone, birthday or referral code (optional)</summary>
+            <summary>+ Add phone for SMS reminders, birthday or referral</summary>
             <label htmlFor="j-phone">
-              Phone
+              Phone (for SMS reminders)
               <input
                 id="j-phone"
                 className="field"
                 type="tel"
                 value={phone}
-                onChange={(e) => setPhone(e.target.value)}
+                onChange={(e) => {
+                  setPhone(e.target.value);
+                  if (!e.target.value.trim()) setSmsOk(false);
+                }}
                 maxLength={32}
                 autoComplete="tel"
                 placeholder="+91 98765 43210"
               />
+            </label>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={smsOk}
+                disabled={!phone.trim()}
+                onChange={(e) => setSmsOk(e.target.checked)}
+              />
+              <span>Text me haircut reminders &amp; salon updates (SMS).</span>
             </label>
             <label htmlFor="j-bday">
               Birthday

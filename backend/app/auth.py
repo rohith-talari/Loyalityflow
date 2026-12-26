@@ -7,12 +7,25 @@ from flask import Blueprint, current_app, g, jsonify, make_response, request
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from .audit import record_audit
+from .db_rls import (
+    admin_list_salons_rows,
+    create_salon_row,
+    insert_staff_refresh_token,
+    lookup_staff_by_id,
+    lookup_staff_login,
+    lookup_staff_refresh,
+    rotate_or_revoke_staff_refresh,
+    salon_exists_active,
+    set_tenant_context,
+    update_staff_password,
+)
 from .extensions import db
 from .geo import parse_coordinates
 from .models import (
     Customer,
     CustomerProfile,
     LoyaltyProgram,
+    OwnerEmailCode,
     RefreshToken,
     Reward,
     Salon,
@@ -22,8 +35,18 @@ from .models import (
     utcnow,
 )
 from .qr_service import ensure_daily_qr
-from .rate_limit import client_ip, rate_limit
-from .security import constant_time_equal, hash_ip, hash_password, new_token, token_hash, verify_password
+from .rate_limit import check_rate_limit, client_ip, rate_limit
+from .security import (
+    constant_time_equal,
+    hash_ip,
+    hash_password,
+    new_otp_code,
+    new_token,
+    otp_hash,
+    token_hash,
+    verify_password,
+)
+from .tasks import send_otp_email
 
 auth = Blueprint("auth", __name__, cli_group=None)
 
@@ -61,7 +84,7 @@ def _issue_access_jwt(staff: Staff) -> str:
     return jwt.encode(payload, current_app.config["JWT_SECRET_KEY"], algorithm="HS256")
 
 
-def _issue_refresh_jwt(staff: Staff, family_id: uuid.UUID | None = None) -> tuple[str, RefreshToken]:
+def _issue_refresh_jwt(staff: Staff, family_id: uuid.UUID | None = None) -> tuple[str, str]:
     now = utcnow()
     ttl = current_app.config["JWT_REFRESH_TTL_SECONDS"]
     jti = uuid.uuid4().hex
@@ -80,18 +103,18 @@ def _issue_refresh_jwt(staff: Staff, family_id: uuid.UUID | None = None) -> tupl
         "exp": int(exp.timestamp()),
     }
     raw = jwt.encode(payload, current_app.config["JWT_SECRET_KEY"], algorithm="HS256")
-    row = RefreshToken(
+    insert_staff_refresh_token(
         staff_id=staff.id,
+        salon_id=staff.salon_id,
         jti=jti,
         family_id=fam,
-        token_hash=token_hash(raw),
+        token_hash_val=token_hash(raw),
         expires_at=exp,
         user_agent=(request.headers.get("User-Agent") or "")[:255] or None,
         ip_hash=hash_ip(client_ip(), current_app.config["SECRET_KEY"]),
         created_at=now,
     )
-    db.session.add(row)
-    return raw, row
+    return raw, jti
 
 
 def _decode_jwt(raw: str, expected_type: str) -> dict | None:
@@ -150,8 +173,59 @@ def _clear_auth_cookies(response) -> None:
     response.delete_cookie(cfg["CSRF_COOKIE_NAME"], path="/", domain=cfg["COOKIE_DOMAIN"])
 
 
+def _mask_email(email: str) -> str:
+    local, _, domain = (email or "").partition("@")
+    if not domain:
+        return "***"
+    keep = local[:1] if len(local) <= 2 else local[:2]
+    return f"{keep}***@{domain}"
+
+
+def _create_and_send_owner_email_code(*, salon: Salon, staff: Staff, email: str) -> tuple[bool, int]:
+    """Invalidate earlier codes, store a hashed 6-digit code in owner_email_codes, and email it."""
+    now = utcnow()
+    ttl = current_app.config["CUSTOMER_OTP_TTL_SECONDS"]
+    norm = email.strip().lower()
+    OwnerEmailCode.query.filter(
+        OwnerEmailCode.salon_id == salon.id,
+        OwnerEmailCode.consumed_at.is_(None),
+    ).update({"consumed_at": now}, synchronize_session=False)
+
+    code = new_otp_code(6)
+    db.session.add(
+        OwnerEmailCode(
+            salon_id=salon.id,
+            staff_id=staff.id,
+            email=norm,
+            code_hash=otp_hash(code, current_app.config["SECRET_KEY"]),
+            attempts=0,
+            expires_at=now + timedelta(seconds=ttl),
+            created_at=now,
+        )
+    )
+    record_audit(
+        "salon.email_code_requested",
+        salon_id=salon.id,
+        actor_staff_id=staff.id,
+        actor_type="staff",
+        entity_type="salon",
+        entity_id=salon.id,
+        metadata={"email_masked": _mask_email(norm)},
+    )
+    db.session.commit()
+    delivered = send_otp_email(
+        to=norm,
+        code=code,
+        salon_name=salon.name,
+        purpose="verify_salon",
+        ttl_minutes=max(1, ttl // 60),
+    )
+    return delivered, ttl
+
+
 def _user_summary(staff: Staff) -> dict:
     salon = db.session.get(Salon, staff.salon_id) if staff.salon_id else None
+    email_verified = bool(salon and salon.email_verified_at)
     return {
         "id": str(staff.id),
         "email": staff.email,
@@ -160,14 +234,25 @@ def _user_summary(staff: Staff) -> dict:
         "salon_id": str(staff.salon_id) if staff.salon_id else None,
         "salon_name": salon.name if salon else None,
         "salon_timezone": salon.timezone if salon else None,
+        "salon_email": salon.email if salon else None,
+        "salon_address": salon.address if salon else None,
+        "email_verified": email_verified if salon else True,
+        "needs_email_verification": bool(salon and not salon.email_verified_at),
     }
 
 
-def _session_response(staff: Staff, *, family_id: uuid.UUID | None = None, status: int = 200):
+def _session_response(
+    staff: Staff,
+    *,
+    family_id: uuid.UUID | None = None,
+    status: int = 200,
+    extra: dict | None = None,
+):
     access_jwt = _issue_access_jwt(staff)
     refresh_jwt, _ = _issue_refresh_jwt(staff, family_id=family_id)
     csrf_token = new_token(18)
     db.session.commit()
+    user = _user_summary(staff)
     body = {
         "access_token": access_jwt,
         "refresh_token": refresh_jwt,
@@ -175,8 +260,12 @@ def _session_response(staff: Staff, *, family_id: uuid.UUID | None = None, statu
         "expires_in": current_app.config["JWT_ACCESS_TTL_SECONDS"],
         "salon_id": str(staff.salon_id) if staff.salon_id else None,
         "role": staff.role,
-        "user": _user_summary(staff),
+        "email_verified": user["email_verified"],
+        "needs_email_verification": user["needs_email_verification"],
+        "user": user,
     }
+    if extra:
+        body.update(extra)
     resp = make_response(jsonify(body), status)
     _set_auth_cookies(resp, access_jwt, refresh_jwt, csrf_token)
     return resp
@@ -190,6 +279,21 @@ def _verify_csrf_if_cookie_auth() -> bool:
     if not csrf_cookie or not csrf_header:
         return False
     return constant_time_equal(csrf_cookie, csrf_header)
+
+
+def _detached_staff(info: dict) -> Staff:
+    return Staff(
+        id=info["id"] if isinstance(info["id"], uuid.UUID) else uuid.UUID(str(info["id"])),
+        salon_id=(
+            None
+            if info.get("salon_id") is None
+            else (info["salon_id"] if isinstance(info["salon_id"], uuid.UUID) else uuid.UUID(str(info["salon_id"])))
+        ),
+        email=info["email"],
+        full_name=info.get("full_name") or "",
+        role=info["role"],
+        is_active=bool(info["is_active"]),
+    )
 
 
 def current_staff(*, enforce_csrf: bool = True) -> Staff | None:
@@ -217,13 +321,21 @@ def current_staff(*, enforce_csrf: bool = True) -> Staff | None:
     except (KeyError, ValueError, TypeError):
         return None
 
-    staff = db.session.get(Staff, staff_uuid)
-    if not staff or not staff.is_active:
+    info = lookup_staff_by_id(staff_uuid)
+    if not info or not info["is_active"]:
         return None
-    if staff.salon_id is not None:
+    if info["salon_id"] is not None:
+        set_tenant_context(info["salon_id"])
+        staff = db.session.get(Staff, staff_uuid)
+        if not staff or not staff.is_active:
+            set_tenant_context(None)
+            return None
         salon = db.session.get(Salon, staff.salon_id)
         if not salon or not salon.is_active:
+            set_tenant_context(None)
             return None
+    else:
+        staff = _detached_staff(info)
     g.current_staff = staff
     return staff
 
@@ -239,13 +351,16 @@ def require_staff(salon_id, *roles) -> Staff | None:
         return None
 
     if staff.role == "platform_admin":
-        salon = db.session.get(Salon, target_salon)
-        return staff if salon and salon.is_active else None
+        if not salon_exists_active(target_salon):
+            return None
+        set_tenant_context(target_salon)
+        return staff
 
     if staff.salon_id != target_salon:
         return None
     if roles and staff.role not in roles:
         return None
+    set_tenant_context(target_salon)
     return staff
 
 
@@ -305,15 +420,31 @@ def register():
     data = request.get_json(silent=True) or {}
     login_data = _validate_credentials(data)
     salon_name = str(data.get("salon_name", "")).strip()
+    address = str(data.get("address", "")).strip()
     tz_name = str(data.get("timezone", "Asia/Kolkata")).strip() or "Asia/Kolkata"
     if not login_data or not 0 < len(salon_name) <= 160:
         return fail("Enter a salon name, valid email, and password of 10 or more characters")
+    if not 0 < len(address) <= 300:
+        return fail("Enter your salon's full address (max 300 characters)")
+    coords = parse_coordinates(data.get("latitude"), data.get("longitude"))
+    if not coords:
+        return fail("Enter your salon's GPS location (latitude and longitude)")
     if not validate_timezone(tz_name):
         return fail("Invalid IANA timezone")
 
-    salon = Salon(name=salon_name, timezone=tz_name)
-    db.session.add(salon)
-    db.session.flush()
+    # Pre-check existing email before creating the salon row to avoid leaving an orphan salon.
+    if lookup_staff_login(login_data[0]):
+        return fail("That email already has an account", 409)
+
+    new_salon_id = create_salon_row(name=salon_name, timezone=tz_name)
+    set_tenant_context(new_salon_id)
+    salon = db.session.get(Salon, new_salon_id)
+    salon.address = address
+    salon.email = login_data[0]
+    salon.email_verified_at = None
+    salon.latitude, salon.longitude = coords
+    salon.email_from_name = salon_name[:120]
+    salon.reply_to_email = login_data[0]
     staff = Staff(
         salon_id=salon.id,
         email=login_data[0],
@@ -332,7 +463,14 @@ def register():
         ]
     )
     db.session.flush()
-    db.session.add(StaffCredential(staff_id=staff.id, email=staff.email, password_hash=hash_password(login_data[1])))
+    db.session.add(
+        StaffCredential(
+            staff_id=staff.id,
+            salon_id=salon.id,
+            email=staff.email,
+            password_hash=hash_password(login_data[1]),
+        )
+    )
     record_audit(
         "admin.salon.created",
         salon_id=salon.id,
@@ -351,7 +489,133 @@ def register():
         ensure_daily_qr(salon)
     except Exception:
         current_app.logger.warning("daily_qr_warmup_failed", extra={"fields": {"salon_id": str(salon.id)}})
-    return _session_response(staff, status=201)
+    delivered, ttl = _create_and_send_owner_email_code(salon=salon, staff=staff, email=login_data[0])
+    return _session_response(
+        staff,
+        status=201,
+        extra={
+            "verification_sent": delivered,
+            "email_masked": _mask_email(login_data[0]),
+            "expires_in_seconds": ttl,
+            "resend_after_seconds": current_app.config["CUSTOMER_OTP_RESEND_SECONDS"],
+        },
+    )
+
+
+@auth.post("/api/auth/email/request-code")
+@rate_limit(10, 900, prefix="owner_email_req_ip")
+def owner_email_request_code():
+    """Send a 6-digit verification code for the logged-in owner's salon (ignores any browser salon_id)."""
+    staff = current_staff()
+    if not staff:
+        return fail(getattr(g, "auth_error", "Authentication required"), 401)
+    if not staff.salon_id or staff.role not in ("owner", "manager"):
+        return fail("Only a salon owner or manager can verify the salon email", 403)
+    salon = db.session.get(Salon, staff.salon_id)
+    if not salon or not salon.is_active:
+        return fail("Salon not found", 404)
+
+    data = request.get_json(silent=True) or {}
+    email = str(data.get("email") or salon.email or staff.email).strip().lower()
+    if "@" not in email or "." not in email.split("@")[-1] or len(email) > 255:
+        return fail("Enter a valid email address")
+
+    resend_secs = current_app.config["CUSTOMER_OTP_RESEND_SECONDS"]
+    redis_client = current_app.extensions["redis"]
+    resend_key = f"owner_otp_resend:{salon.id}:{email}"
+    if redis_client.get(resend_key):
+        return fail(f"Please wait {resend_secs} seconds before requesting another code.", 429)
+    ok, _, _ = check_rate_limit(f"owner_otp_req:{salon.id}", limit=5, window_seconds=900)
+    if not ok:
+        return fail("Too many verification code requests. Try again in 15 minutes.", 429)
+    redis_client.set(resend_key, "1", ex=resend_secs)
+
+    delivered, ttl = _create_and_send_owner_email_code(salon=salon, staff=staff, email=email)
+    if not delivered:
+        return fail("Email delivery is not configured on this server yet.", 503)
+    return jsonify(
+        {
+            "status": "code_sent",
+            "email_masked": _mask_email(email),
+            "expires_in_seconds": ttl,
+            "resend_after_seconds": resend_secs,
+        }
+    )
+
+
+@auth.post("/api/auth/email/verify-code")
+@rate_limit(20, 900, prefix="owner_email_verify_ip")
+def owner_email_verify_code():
+    """Verify the 6-digit code for the logged-in owner's salon (ignores any browser salon_id)."""
+    staff = current_staff()
+    if not staff:
+        return fail(getattr(g, "auth_error", "Authentication required"), 401)
+    if not staff.salon_id or staff.role not in ("owner", "manager"):
+        return fail("Only a salon owner or manager can verify the salon email", 403)
+    salon = db.session.get(Salon, staff.salon_id)
+    if not salon or not salon.is_active:
+        return fail("Salon not found", 404)
+
+    data = request.get_json(silent=True) or {}
+    code = str(data.get("code", "")).strip()
+    if not code.isdigit() or len(code) != 6:
+        return fail("Enter the 6-digit verification code")
+
+    row = (
+        OwnerEmailCode.query.filter(
+            OwnerEmailCode.salon_id == salon.id,
+            OwnerEmailCode.consumed_at.is_(None),
+        )
+        .order_by(OwnerEmailCode.created_at.desc())
+        .with_for_update()
+        .first()
+    )
+    now = utcnow()
+    if not row or row.expires_at <= now:
+        db.session.rollback()
+        return fail("Verification code expired or not found. Request a new code.", 401)
+
+    max_attempts = current_app.config["CUSTOMER_OTP_MAX_ATTEMPTS"]
+    if row.attempts >= max_attempts:
+        row.consumed_at = now
+        db.session.commit()
+        return fail("Too many incorrect attempts. Request a new code.", 429)
+
+    expected = otp_hash(code, current_app.config["SECRET_KEY"])
+    if not constant_time_equal(row.code_hash, expected):
+        row.attempts += 1
+        if row.attempts >= max_attempts:
+            row.consumed_at = now
+        db.session.commit()
+        if row.attempts >= max_attempts:
+            return fail("Too many incorrect attempts. Request a new code.", 429)
+        remaining = max_attempts - row.attempts
+        return fail(f"Incorrect code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.", 401)
+
+    old_email = salon.email
+    row.consumed_at = now
+    salon.email = row.email
+    salon.email_verified_at = now
+    if not salon.reply_to_email or salon.reply_to_email == old_email:
+        salon.reply_to_email = row.email
+    record_audit(
+        "salon.email_verified",
+        salon_id=salon.id,
+        actor_staff_id=staff.id,
+        actor_type="staff",
+        entity_type="salon",
+        entity_id=salon.id,
+        metadata={"email_masked": _mask_email(row.email)},
+    )
+    db.session.commit()
+    return jsonify(
+        {
+            "ok": True,
+            "email": salon.email,
+            "email_verified": True,
+            "email_verified_at": now.isoformat(),
+        }
+    )
 
 
 @auth.post("/api/auth/login")
@@ -373,28 +637,43 @@ def login():
             db.session.commit()
             return fail("Too many failed attempts. Try again in 15 minutes.", 429)
 
-    cred = StaffCredential.query.filter_by(email=email).first() if email else None
-    staff = db.session.get(Staff, cred.staff_id) if cred else None
-    valid, needs_rehash = verify_password(cred.password_hash, password) if (cred and staff and staff.is_active) else (False, False)
+    login_info = lookup_staff_login(email) if email else None
+    valid, needs_rehash = (
+        verify_password(login_info["password_hash"], password)
+        if (login_info and login_info["is_active"])
+        else (False, False)
+    )
 
-    if not valid or not staff:
+    if not valid or not login_info:
         if email:
             pipe = redis_client.pipeline()
             pipe.incr(lock_key)
             pipe.expire(lock_key, 900)
             pipe.execute()
+        fail_salon_id = login_info["salon_id"] if login_info else None
+        if fail_salon_id is not None:
+            set_tenant_context(fail_salon_id)
         record_audit(
             "auth.login.failed",
-            salon_id=staff.salon_id if staff else None,
-            actor_staff_id=staff.id if staff else None,
+            salon_id=fail_salon_id,
+            actor_staff_id=login_info["staff_id"] if login_info else None,
             actor_type="staff",
             metadata={"email": email, "reason": "invalid_credentials"},
         )
         db.session.commit()
         return fail("Email or password is incorrect", 401)
 
+    staff_id = login_info["staff_id"]
+    if login_info["salon_id"] is not None:
+        set_tenant_context(login_info["salon_id"])
+        staff = db.session.get(Staff, staff_id)
+        if not staff or not staff.is_active:
+            return fail("Email or password is incorrect", 401)
+    else:
+        staff = _detached_staff(lookup_staff_by_id(staff_id))
+
     if needs_rehash:
-        cred.password_hash = hash_password(password)
+        update_staff_password(staff_id=staff.id, password_hash_val=hash_password(password), now=utcnow())
     redis_client.delete(lock_key)
     record_audit(
         "auth.login.succeeded",
@@ -424,29 +703,37 @@ def refresh():
         return resp
 
     now = utcnow()
-    row = db.session.execute(
-        select(RefreshToken).where(RefreshToken.jti == payload["jti"]).with_for_update()
-    ).scalar_one_or_none()
-    if not row or not constant_time_equal(row.token_hash, token_hash(raw)):
+    row = lookup_staff_refresh(payload["jti"])
+    if not row or not constant_time_equal(row["token_hash"], token_hash(raw)):
         resp = make_response(fail("Refresh token not recognized", 401))
         _clear_auth_cookies(resp)
         return resp
 
-    staff = db.session.get(Staff, row.staff_id)
-    if row.revoked_at is not None or row.expires_at <= now or not staff or not staff.is_active:
+    if row["salon_id"] is not None:
+        set_tenant_context(row["salon_id"])
+    staff_info = lookup_staff_by_id(row["staff_id"])
+    staff = (
+        (db.session.get(Staff, row["staff_id"]) if row["salon_id"] is not None else _detached_staff(staff_info))
+        if (staff_info and staff_info["is_active"])
+        else None
+    )
+    if row["revoked_at"] is not None or row["expires_at"] <= now or not staff or not staff.is_active:
         # Token family reuse detection: revoke every token in this login family immediately.
-        if row.replaced_by_jti is not None:
-            RefreshToken.query.filter(
-                RefreshToken.family_id == row.family_id, RefreshToken.revoked_at.is_(None)
-            ).update({"revoked_at": now}, synchronize_session=False)
+        if row["replaced_by_jti"] is not None:
+            rotate_or_revoke_staff_refresh(
+                token_id=row["id"],
+                family_id=row["family_id"],
+                now=now,
+                revoke_family=True,
+            )
             record_audit(
                 "auth.refresh.reused",
                 salon_id=staff.salon_id if staff else None,
                 actor_staff_id=staff.id if staff else None,
                 actor_type="staff",
                 entity_type="refresh_token",
-                entity_id=row.id,
-                metadata={"family_id": str(row.family_id)},
+                entity_id=row["id"],
+                metadata={"family_id": str(row["family_id"])},
             )
             db.session.commit()
         resp = make_response(fail("Session expired. Please sign in again.", 401))
@@ -454,10 +741,15 @@ def refresh():
         return resp
 
     new_access = _issue_access_jwt(staff)
-    new_refresh, new_row = _issue_refresh_jwt(staff, family_id=row.family_id)
+    new_refresh, new_jti = _issue_refresh_jwt(staff, family_id=row["family_id"])
     csrf_token = new_token(18)
-    row.revoked_at = now
-    row.replaced_by_jti = new_row.jti
+    rotate_or_revoke_staff_refresh(
+        token_id=row["id"],
+        family_id=row["family_id"],
+        now=now,
+        replaced_by_jti=new_jti,
+        revoke_family=False,
+    )
     record_audit(
         "auth.token.refreshed",
         salon_id=staff.salon_id,
@@ -495,13 +787,20 @@ def logout():
     if raw:
         payload = _decode_jwt(raw, "refresh")
         if payload and "jti" in payload:
-            row = RefreshToken.query.filter_by(jti=payload["jti"]).first()
+            row = lookup_staff_refresh(payload["jti"])
             if row:
-                RefreshToken.query.filter(
-                    RefreshToken.family_id == row.family_id, RefreshToken.revoked_at.is_(None)
-                ).update({"revoked_at": now}, synchronize_session=False)
+                rotate_or_revoke_staff_refresh(
+                    token_id=row["id"],
+                    family_id=row["family_id"],
+                    now=now,
+                    revoke_family=True,
+                )
                 if not staff:
-                    staff = db.session.get(Staff, row.staff_id)
+                    info = lookup_staff_by_id(row["staff_id"])
+                    if info:
+                        if info["salon_id"] is not None:
+                            set_tenant_context(info["salon_id"])
+                        staff = _detached_staff(info)
     record_audit(
         "auth.logout",
         salon_id=staff.salon_id if staff else None,
@@ -523,8 +822,8 @@ def me():
     salons = []
     if staff.role == "platform_admin":
         salons = [
-            {"id": str(s.id), "name": s.name, "timezone": s.timezone}
-            for s in Salon.query.filter_by(is_active=True).order_by(Salon.name.asc()).all()
+            {"id": str(s["id"]), "name": s["name"], "timezone": s["timezone"]}
+            for s in admin_list_salons_rows(staff.id, active_only=True)
         ]
     elif staff.salon_id:
         salon = db.session.get(Salon, staff.salon_id)
@@ -555,16 +854,12 @@ def change_password():
     new_pw = str(data.get("new_password", ""))
     if not 10 <= len(new_pw) <= 128:
         return fail("New password must be 10-128 characters")
-    cred = db.session.get(StaffCredential, staff.id)
-    ok, _ = verify_password(cred.password_hash, current_pw) if cred else (False, False)
+    login_info = lookup_staff_login(staff.email)
+    ok, _ = verify_password(login_info["password_hash"], current_pw) if login_info else (False, False)
     if not ok:
         return fail("Current password is incorrect", 403)
     now = utcnow()
-    cred.password_hash = hash_password(new_pw)
-    cred.password_changed_at = now
-    RefreshToken.query.filter(RefreshToken.staff_id == staff.id, RefreshToken.revoked_at.is_(None)).update(
-        {"revoked_at": now}, synchronize_session=False
-    )
+    update_staff_password(staff_id=staff.id, password_hash_val=hash_password(new_pw), now=now)
     record_audit(
         "auth.password.changed",
         salon_id=staff.salon_id,
@@ -583,21 +878,19 @@ def admin_list_salons():
     admin = require_platform_admin()
     if not admin:
         return fail("Platform admin access required", 403)
-    salons = Salon.query.order_by(Salon.created_at.desc()).all()
-    items = []
-    for s in salons:
-        items.append(
-            {
-                "id": str(s.id),
-                "name": s.name,
-                "timezone": s.timezone,
-                "is_active": s.is_active,
-                "cooldown_hours": s.cooldown_hours,
-                "members": Customer.query.filter_by(salon_id=s.id).count(),
-                "staff_count": Staff.query.filter_by(salon_id=s.id, is_active=True).count(),
-                "created_at": s.created_at.isoformat(),
-            }
-        )
+    items = [
+        {
+            "id": str(s["id"]),
+            "name": s["name"],
+            "timezone": s["timezone"],
+            "is_active": s["is_active"],
+            "cooldown_hours": s["cooldown_hours"],
+            "members": int(s["members"]),
+            "staff_count": int(s["staff_count"]),
+            "created_at": s["created_at"].isoformat(),
+        }
+        for s in admin_list_salons_rows(admin.id, active_only=False)
+    ]
     return jsonify({"items": items})
 
 
@@ -618,9 +911,9 @@ def admin_create_salon():
     if type(cooldown) is not int or not 0 <= cooldown <= 168:
         return fail("cooldown_hours must be an integer between 0 and 168")
 
-    salon = Salon(name=name, timezone=tz_name, cooldown_hours=cooldown)
-    db.session.add(salon)
-    db.session.flush()
+    new_salon_id = create_salon_row(name=name, timezone=tz_name, cooldown_hours=cooldown)
+    set_tenant_context(new_salon_id)
+    salon = db.session.get(Salon, new_salon_id)
     program = LoyaltyProgram(
         salon_id=salon.id,
         stamps_required=int(data.get("stamps_required", current_app.config["DEFAULT_STAMPS_REQUIRED"])),
@@ -641,7 +934,14 @@ def admin_create_salon():
         owner = Staff(salon_id=salon.id, email=creds[0], full_name="Owner", role="owner")
         db.session.add(owner)
         db.session.flush()
-        db.session.add(StaffCredential(staff_id=owner.id, email=owner.email, password_hash=hash_password(creds[1])))
+        db.session.add(
+            StaffCredential(
+                staff_id=owner.id,
+                salon_id=salon.id,
+                email=owner.email,
+                password_hash=hash_password(creds[1]),
+            )
+        )
 
     record_audit(
         "admin.salon.created",
@@ -709,7 +1009,14 @@ def _create_staff_member(salon_id, *, actor: Staff, allow_owner: bool):
     try:
         db.session.add(member)
         db.session.flush()
-        db.session.add(StaffCredential(staff_id=member.id, email=member.email, password_hash=hash_password(creds[1])))
+        db.session.add(
+            StaffCredential(
+                staff_id=member.id,
+                salon_id=salon.id,
+                email=member.email,
+                password_hash=hash_password(creds[1]),
+            )
+        )
         record_audit(
             "auth.staff.created",
             salon_id=salon.id,
@@ -747,6 +1054,12 @@ def get_salon_settings(salon_id):
             "salon": {
                 "id": str(salon.id),
                 "name": salon.name,
+                "address": salon.address or "",
+                "email": salon.email or "",
+                "email_verified": bool(salon.email_verified_at),
+                "email_verified_at": salon.email_verified_at.isoformat() if salon.email_verified_at else None,
+                "kiosk_link_enabled": bool(salon.kiosk_token_hash),
+                "kiosk_token_created_at": salon.kiosk_token_created_at.isoformat() if salon.kiosk_token_created_at else None,
                 "timezone": salon.timezone,
                 "cooldown_hours": salon.cooldown_hours,
                 "latitude": salon.latitude,
@@ -754,9 +1067,12 @@ def get_salon_settings(salon_id):
                 "geofence_radius_meters": salon.geofence_radius_meters,
                 "birthday_emails_enabled": salon.birthday_emails_enabled,
                 "winback_emails_enabled": salon.winback_emails_enabled,
+                "service_reminders_enabled": salon.service_reminders_enabled,
+                "sms_reminders_enabled": salon.sms_reminders_enabled,
                 "winback_days": salon.winback_days,
                 "email_from_name": salon.email_from_name or "",
                 "reply_to_email": salon.reply_to_email or "",
+                "daily_email_limit": int(salon.daily_email_limit or 100),
                 "privacy_policy_version": salon.privacy_policy_version,
             },
             "program": {
@@ -770,6 +1086,23 @@ def get_salon_settings(salon_id):
                 "opted_in": opted_in_count,
                 "opted_out": opted_out_count,
                 "smtp_configured": bool(current_app.config.get("SMTP_HOST")),
+                "provider": __import__("app.email_provider", fromlist=["email_provider_status"]).email_provider_status(current_app.config)["provider"],
+                "provider_configured": __import__("app.email_provider", fromlist=["email_provider_status"]).email_provider_status(current_app.config)["configured"],
+                "from_email": __import__("app.email_provider", fromlist=["email_provider_status"]).email_provider_status(current_app.config)["from_email"],
+                "daily_limit": int(salon.daily_email_limit or 100),
+                "sent_today": __import__("app.email_provider", fromlist=["salon_marketing_emails_sent_today"]).salon_marketing_emails_sent_today(salon.id),
+                "global_marketing_remaining": __import__("app.email_provider", fromlist=["get_quota_snapshot"]).get_quota_snapshot(current_app.config)["marketing_remaining"],
+                "otp_reserved_daily": __import__("app.email_provider", fromlist=["get_quota_snapshot"]).get_quota_snapshot(current_app.config)["otp_reserved"],
+            },
+            "sms_stats": {
+                "opted_in": CustomerProfile.query.filter(
+                    CustomerProfile.salon_id == salon.id,
+                    CustomerProfile.sms_ok.is_(True),
+                    CustomerProfile.opted_out_at.is_(None),
+                    CustomerProfile.phone.isnot(None),
+                ).count(),
+                "provider_configured": __import__("app.sms", fromlist=["sms_provider_status"]).sms_provider_status(current_app.config)["configured"],
+                "provider": __import__("app.sms", fromlist=["sms_provider_status"]).sms_provider_status(current_app.config)["provider"],
             },
             "staff": [
                 {
@@ -801,6 +1134,12 @@ def update_salon_settings(salon_id):
             return fail("Salon name must be 1-160 characters")
         salon.name = name
         changes["name"] = name
+    if "address" in data:
+        addr = str(data["address"] or "").strip()
+        if len(addr) > 300:
+            return fail("Address must be 300 characters or fewer")
+        salon.address = addr or None
+        changes["address"] = salon.address
     if "timezone" in data:
         tz_name = str(data["timezone"]).strip()
         if not validate_timezone(tz_name):
@@ -840,6 +1179,12 @@ def update_salon_settings(salon_id):
     if "winback_emails_enabled" in data:
         salon.winback_emails_enabled = bool(data["winback_emails_enabled"])
         changes["winback_emails_enabled"] = salon.winback_emails_enabled
+    if "service_reminders_enabled" in data:
+        salon.service_reminders_enabled = bool(data["service_reminders_enabled"])
+        changes["service_reminders_enabled"] = salon.service_reminders_enabled
+    if "sms_reminders_enabled" in data:
+        salon.sms_reminders_enabled = bool(data["sms_reminders_enabled"])
+        changes["sms_reminders_enabled"] = salon.sms_reminders_enabled
     if "winback_days" in data:
         val = data["winback_days"]
         if type(val) is not int or not 1 <= val <= 365:
@@ -855,6 +1200,12 @@ def update_salon_settings(salon_id):
             return fail("Invalid reply_to_email")
         salon.reply_to_email = reply
         changes["reply_to_email"] = reply
+    if "daily_email_limit" in data:
+        val = data["daily_email_limit"]
+        if type(val) is not int or not 1 <= val <= 50000:
+            return fail("daily_email_limit must be an integer between 1 and 50000")
+        salon.daily_email_limit = val
+        changes["daily_email_limit"] = val
 
     # Optional program fields in the same PATCH request
     if "stamps_required" in data:

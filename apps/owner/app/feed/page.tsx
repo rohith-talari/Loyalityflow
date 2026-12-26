@@ -22,12 +22,17 @@ type Checkin = {
   void_reason: string | null;
   rewards_unlocked: { id: string; reward_name: string; redemption_code: string; status: string }[];
   triggered_referral: boolean;
+  service_id: string | null;
+  service_name: string | null;
 };
+
+type ServiceOption = { id: string; name: string; reminder_days: number | null };
 
 export default function FeedPage() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [salonId, setSalonId] = useState("");
   const [items, setItems] = useState<Checkin[] | null>(null);
+  const [services, setServices] = useState<ServiceOption[]>([]);
   const [tz, setTz] = useState<string | undefined>();
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -50,11 +55,17 @@ export default function FeedPage() {
   const load = useCallback(async () => {
     if (!salonId) return;
     try {
-      const res = await ownerFetch<{ timezone: string; items: Checkin[] }>(
-        `/api/salons/${encodeURIComponent(salonId)}/checkins`
-      );
+      const [res, svcRes] = await Promise.all([
+        ownerFetch<{ timezone: string; items: Checkin[] }>(
+          `/api/salons/${encodeURIComponent(salonId)}/checkins`
+        ),
+        ownerFetch<{ services: ServiceOption[] }>(`/api/salons/${encodeURIComponent(salonId)}/services`).catch(() => ({
+          services: [],
+        })),
+      ]);
       setTz(res.timezone);
       setItems(res.items);
+      setServices(svcRes.services);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         window.location.href = "/login";
@@ -156,6 +167,36 @@ export default function FeedPage() {
             <p className="muted small" style={{ margin: 0 }}>
               {formatLocalDateTime(v.stamped_at, tz)}
             </p>
+            {v.status === "stamped" && services.length > 0 && (
+              <label style={{ margin: "10px 0 0" }}>
+                Service (for reminder timing)
+                <select
+                  className="field"
+                  style={{ marginTop: 4 }}
+                  value={v.service_id ?? ""}
+                  onChange={(e) => {
+                    const nextSvc = e.target.value || null;
+                    void ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/checkins/${v.visit_id}/service`, {
+                      method: "PATCH",
+                      body: { service_id: nextSvc },
+                    })
+                      .then(() => {
+                        setNotice("Service tagged for reminder schedule.");
+                        return load();
+                      })
+                      .catch((err) => setError((err as Error).message));
+                  }}
+                >
+                  <option value="">Untagged (default haircut)</option>
+                  {services.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name}
+                      {s.reminder_days ? ` (${s.reminder_days}d)` : ""}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             {v.void_reason && (
               <p className="small" style={{ color: "var(--danger-text)", margin: "6px 0 0" }}>
                 Void reason: {v.void_reason}

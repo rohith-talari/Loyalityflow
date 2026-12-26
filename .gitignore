@@ -12,3 +12,4 @@ backend/instance/
 *.db
 *.sqlite*
 *.log
+backups/

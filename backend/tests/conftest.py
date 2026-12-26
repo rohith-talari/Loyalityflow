@@ -115,6 +115,7 @@ def make_staff(app):
         db.session.add(
             StaffCredential(
                 staff_id=staff.id,
+                salon_id=staff.salon_id,
                 email=email.lower(),
                 password_hash=hash_password(password),
             )
@@ -137,12 +138,100 @@ def bearer_headers(client):
 
 
 @pytest.fixture()
-def join_customer(client):
+def join_customer(app):
+    """Seed a legacy unverified card-holder row directly via ORM (since public /join is disabled with 410)."""
     def _join(salon_id, name="Priya", email="priya@example.com", **extra):
-        payload = {"name": name, "email": email, "terms_accepted": True, **extra}
-        resp = client.post(f"/api/salons/{salon_id}/join", json=payload)
-        assert resp.status_code == 201, resp.get_json()
-        return resp.get_json()
+        from datetime import date
+        from app.models import AuditLog, ConsentRecord, Customer, CustomerBadge, CustomerProfile, Salon, utcnow
+        from app.member_qr import generate_member_code
+        from app.security import new_referral_code, new_token, token_hash
+
+        salon = db.session.get(Salon, salon_id)
+        norm_email = email.strip().lower()
+        now = utcnow()
+        token = new_token(32)
+        member_code = generate_member_code(salon.name)
+        while Customer.query.filter_by(member_code=member_code).first():
+            member_code = generate_member_code(salon.name)
+
+        referrer = None
+        ref_in = str(extra.get("ref") or "").strip().upper()
+        if ref_in:
+            cand = CustomerProfile.query.filter_by(salon_id=salon.id, referral_code=ref_in).first()
+            if cand and cand.email != norm_email:
+                referrer = cand
+
+        cust = Customer(
+            salon_id=salon.id,
+            account_id=None,  # Deliberately unlinked legacy row
+            member_code=member_code,
+            display_name=name,
+            member_token_hash=token_hash(token),
+            stamps_balance=0,
+            lifetime_stamps=0,
+            loyalty_badge="Bronze",
+        )
+        db.session.add(cust)
+        db.session.flush()
+
+        ref_code = new_referral_code(8)
+        while CustomerProfile.query.filter_by(referral_code=ref_code).first():
+            ref_code = new_referral_code(8)
+
+        bday = extra.get("birthday")
+        if isinstance(bday, str) and bday:
+            bday = date.fromisoformat(bday)
+
+        db.session.add(
+            CustomerProfile(
+                customer_id=cust.id,
+                salon_id=salon.id,
+                account_id=None,
+                email=norm_email,
+                phone=extra.get("phone"),
+                birthday=bday,
+                marketing_ok=extra.get("marketing_ok") is True,
+                sms_ok=extra.get("sms_ok") is True,
+                terms_accepted_at=now,
+                email_verified_at=None,
+                privacy_version=salon.privacy_policy_version,
+                referral_code=ref_code,
+                referred_by=referrer.customer_id if referrer else None,
+            )
+        )
+        db.session.add(CustomerBadge(customer_id=cust.id, salon_id=salon.id, badge="Bronze", unlocked_at=now))
+        db.session.add(
+            ConsentRecord(
+                salon_id=salon.id,
+                customer_id=cust.id,
+                channel="email",
+                purpose="marketing",
+                action="opt_in" if extra.get("marketing_ok") is True else "opt_out",
+                source="legacy_seed",
+                policy_version=salon.privacy_policy_version,
+                created_at=now,
+            )
+        )
+        db.session.add(
+            AuditLog(
+                salon_id=salon.id,
+                actor_type="customer",
+                event_type="customer.joined",
+                entity_type="customer",
+                entity_id=cust.id,
+                metadata_json={"member_code": cust.member_code, "source": "legacy_seed"},
+                created_at=now,
+            )
+        )
+        db.session.commit()
+        return {
+            "customer_id": str(cust.id),
+            "member_code": cust.member_code,
+            "loyalty_badge": cust.loyalty_badge,
+            "token": token,
+            "card_url": f"http://localhost:3000/card#{token}",
+            "referral_code": ref_code,
+        }
 
     return _join
 

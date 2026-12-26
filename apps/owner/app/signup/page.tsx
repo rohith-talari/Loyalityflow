@@ -6,6 +6,9 @@ import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
 
 export default function SignupPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
+  const [lat, setLat] = useState("");
+  const [lng, setLng] = useState("");
+  const [locNote, setLocNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -15,14 +18,48 @@ export default function SignupPage() {
       .catch(() => setAllowed(false));
   }, []);
 
+  function detectLocation() {
+    if (!navigator.geolocation) {
+      setLocNote("Location is not supported in this browser. Enter coordinates manually.");
+      return;
+    }
+    setLocNote("Detecting salon location…");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        setLat(pos.coords.latitude.toFixed(6));
+        setLng(pos.coords.longitude.toFixed(6));
+        setLocNote("Salon GPS coordinates captured.");
+      },
+      () => setLocNote("Could not get location. Allow access or enter latitude and longitude manually."),
+      { enableHighAccuracy: true, timeout: 10000 }
+    );
+  }
+
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
     setError("");
-    const body = Object.fromEntries(new FormData(e.currentTarget));
+    const f = new FormData(e.currentTarget);
+    if (!lat.trim() || !lng.trim()) {
+      setError("Add your salon's GPS location so customers can stamp at the counter.");
+      setBusy(false);
+      return;
+    }
     try {
-      const d = await ownerFetch<{ salon_id: string | null }>("/api/auth/register", { skipRefresh: true, body });
-      window.location.href = d.salon_id ? `/settings?salonId=${encodeURIComponent(d.salon_id)}` : "/dashboard";
+      await ownerFetch<{ salon_id: string | null }>("/api/auth/register", {
+        skipRefresh: true,
+        body: {
+          salon_name: f.get("salon_name"),
+          address: f.get("address"),
+          full_name: f.get("full_name"),
+          timezone: f.get("timezone"),
+          latitude: Number(lat),
+          longitude: Number(lng),
+          email: f.get("email"),
+          password: f.get("password"),
+        },
+      });
+      window.location.href = "/verify-email?from=signup";
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
@@ -35,6 +72,7 @@ export default function SignupPage() {
       <h1 className="title">
         Register your <em>salon.</em>
       </h1>
+      <p className="subtitle">Get your own rotating QR, menu, rewards, and customer dashboard.</p>
       {allowed === false && (
         <p className="toast error" role="alert">
           Public salon registration is disabled on this server. Ask a platform administrator to provision your salon.
@@ -51,6 +89,54 @@ export default function SignupPage() {
             Salon name
             <input id="s-name" className="field" name="salon_name" maxLength={160} required placeholder="Sharp Studio" />
           </label>
+          <label htmlFor="s-address">
+            Salon address
+            <textarea
+              id="s-address"
+              className="field"
+              name="address"
+              rows={2}
+              maxLength={300}
+              required
+              placeholder="12 MG Road, Indiranagar, Bengaluru"
+            />
+          </label>
+          <div className="grid-2">
+            <label htmlFor="s-lat">
+              Latitude
+              <input
+                id="s-lat"
+                className="field mono"
+                type="number"
+                step="any"
+                required
+                value={lat}
+                onChange={(e) => setLat(e.target.value)}
+                placeholder="12.9716"
+              />
+            </label>
+            <label htmlFor="s-lng">
+              Longitude
+              <input
+                id="s-lng"
+                className="field mono"
+                type="number"
+                step="any"
+                required
+                value={lng}
+                onChange={(e) => setLng(e.target.value)}
+                placeholder="77.5946"
+              />
+            </label>
+          </div>
+          <button type="button" className="button secondary lg" style={{ marginBottom: 8 }} onClick={detectLocation}>
+            Use my current location
+          </button>
+          {locNote && (
+            <p className="muted small" role="status" style={{ marginTop: 0 }}>
+              {locNote}
+            </p>
+          )}
           <label htmlFor="s-owner">
             Your name
             <input id="s-owner" className="field" name="full_name" maxLength={160} defaultValue="Owner" />

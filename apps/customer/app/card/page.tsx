@@ -26,6 +26,7 @@ type CardData = {
   stamps_to_next_badge: number;
   badge_progress_pct: number;
   next_eligible_at: string | null;
+  public_updates?: { id: string; title: string; body: string; created_at: string }[];
 };
 
 export default function CardPage() {
@@ -49,6 +50,13 @@ export default function CardPage() {
           setLoading(false);
           return;
         }
+        try {
+          const me = await customerFetch<{ account: object | null }>("/api/customer/auth/me", { skipRefresh: true });
+          if (me.account) {
+            window.location.href = "/my-salons";
+            return;
+          }
+        } catch {}
         window.location.href = "/login";
         return;
       }
@@ -140,11 +148,30 @@ export default function CardPage() {
               <Link href="/history" className="button secondary" style={{ flex: 1, whiteSpace: "nowrap" }}>
                 History
               </Link>
-              <Link href="/rewards" className="button secondary" style={{ flex: 1, whiteSpace: "nowrap" }}>
-                Rewards
+              <Link href="/my-salons" className="button secondary" style={{ flex: 1, whiteSpace: "nowrap" }}>
+                My Salons
               </Link>
             </div>
           </section>
+
+          {card.public_updates && card.public_updates.length > 0 && (
+            <section className="panel" aria-label="Salon updates">
+              <div className="row between" style={{ marginBottom: 4 }}>
+                <h2 style={{ margin: 0, fontSize: 24 }}>Salon updates</h2>
+                <Link href={`/menu?salon=${encodeURIComponent(card.salon_id)}`} className="small">
+                  Menu →
+                </Link>
+              </div>
+              {card.public_updates.slice(0, 2).map((u) => (
+                <div className="item" key={u.id} style={{ display: "block" }}>
+                  <strong>{u.title}</strong>
+                  <p className="muted small" style={{ margin: "4px 0 0" }}>
+                    {u.body}
+                  </p>
+                </div>
+              ))}
+            </section>
+          )}
 
           {card.referral_url && (
             <section className="panel">
