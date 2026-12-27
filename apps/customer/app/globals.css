@@ -122,6 +122,10 @@ code {
   padding: 18px 16px calc(var(--bottom-nav-h) + 28px + env(safe-area-inset-bottom));
 }
 
+.shell.wide {
+  max-width: 920px;
+}
+
 .shell.no-nav {
   padding-bottom: calc(36px + env(safe-area-inset-bottom));
 }
@@ -718,4 +722,411 @@ label {
   body .panel { background: #fff !important; color: #000 !important; break-inside: avoid; }
   body .panel * { color: #000 !important; }
   button, header, nav { display: none !important; }
+}
+
+/* ---------- Landing & Metallic Badge Cards ---------- */
+
+.lf-landing {
+  display: grid;
+  gap: 28px;
+}
+
+.lf-hero {
+  position: relative;
+  border: 1px solid var(--border-hairline);
+  background:
+    radial-gradient(ellipse 70% 55% at 85% 20%, rgba(224, 166, 104, 0.16), transparent 65%),
+    radial-gradient(circle at 12% 90%, rgba(168, 107, 45, 0.12), transparent 50%),
+    linear-gradient(180deg, rgba(36, 27, 21, 0.96), rgba(20, 14, 11, 0.98));
+  padding: 28px 20px;
+  box-shadow: var(--shadow-editorial);
+  display: grid;
+  gap: 28px;
+  align-items: center;
+  overflow: hidden;
+}
+
+.lf-hero-copy {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+
+.lf-hero-title {
+  font-family: var(--font-serif);
+  font-size: clamp(36px, 9.5vw, 58px);
+  line-height: 0.98;
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  margin: 0;
+}
+
+.lf-hero-title em {
+  font-style: italic;
+  color: var(--accent-gold-soft);
+}
+
+.lf-hero-actions {
+  display: grid;
+  gap: 10px;
+  margin-top: 4px;
+}
+
+.lf-hero-note {
+  margin: 2px 0 0;
+  font-size: 13px;
+  color: var(--text-muted);
+  line-height: 1.5;
+}
+
+.lf-deck-wrap {
+  position: relative;
+  height: 220px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  max-width: 340px;
+  margin: 0 auto;
+}
+
+.lf-metal-card {
+  position: relative;
+  border-radius: 14px;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  overflow: hidden;
+  color: #f8f4ee;
+}
+
+.lf-metal-card.bronze {
+  background: linear-gradient(135deg, #2d1b12 0%, #7d4c2a 42%, #b57a4a 56%, #462814 100%);
+  box-shadow: 0 18px 40px rgba(8, 5, 3, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.26);
+}
+
+.lf-metal-card.silver {
+  background: linear-gradient(135deg, #1b1e23 0%, #525964 42%, #b9c1cb 56%, #2f343d 100%);
+  box-shadow: 0 18px 40px rgba(8, 5, 3, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.36);
+}
+
+.lf-metal-card.gold {
+  background: linear-gradient(135deg, #281d08 0%, #7d5f19 42%, #d8b55c 56%, #46320b 100%);
+  box-shadow: 0 18px 40px rgba(8, 5, 3, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.34);
+}
+
+.lf-metal-card.vip {
+  background: linear-gradient(135deg, #0b0908 0%, #241d18 46%, #4b3d32 58%, #0f0c0a 100%);
+  border-color: rgba(224, 166, 104, 0.5);
+  box-shadow: 0 24px 50px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(224, 166, 104, 0.32);
+}
+
+.lf-deck-card {
+  position: absolute;
+  width: 218px;
+  height: 132px;
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.lf-deck-card.pos-bronze {
+  transform: translate(-38px, -34px) rotate(-10deg);
+  z-index: 1;
+}
+
+.lf-deck-card.pos-silver {
+  transform: translate(38px, 34px) rotate(10deg);
+  z-index: 2;
+}
+
+.lf-deck-card.pos-vip {
+  width: 234px;
+  height: 142px;
+  transform: translateY(0);
+  z-index: 3;
+}
+
+.lf-metal-top,
+.lf-metal-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lf-metal-metric {
+  font-family: var(--font-serif);
+  font-size: 18px;
+  line-height: 1;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  text-shadow: 0 1px 8px rgba(12, 8, 5, 0.72);
+}
+
+.lf-metal-brand {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  opacity: 0.94;
+  text-shadow: 0 1px 6px rgba(12, 8, 5, 0.6);
+}
+
+.lf-metal-tier {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  padding: 2px 7px;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.lf-metal-chip {
+  width: 28px;
+  height: 20px;
+  border-radius: 4px;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.44), rgba(255, 255, 255, 0.08));
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+.lf-section-head {
+  display: grid;
+  gap: 4px;
+  margin-bottom: 14px;
+}
+
+.lf-section-title {
+  font-family: var(--font-serif);
+  font-size: clamp(28px, 6.5vw, 36px);
+  line-height: 1.08;
+  font-weight: 400;
+  margin: 0;
+}
+
+.lf-section-title em {
+  font-style: italic;
+  color: var(--accent-gold-soft);
+}
+
+.lf-step-grid {
+  display: grid;
+  gap: 10px;
+}
+
+.lf-step-card {
+  border: 1px solid var(--border-soft);
+  background: var(--bg-surface);
+  padding: 16px;
+  display: grid;
+  gap: 6px;
+}
+
+.lf-step-num {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--accent-gold-soft);
+}
+
+.lf-step-card h3 {
+  font-family: var(--font-serif);
+  font-size: 24px;
+  line-height: 1.1;
+  font-weight: 500;
+  margin: 0;
+}
+
+.lf-step-card p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
+.lf-tier-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lf-tier-btn {
+  text-align: left;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  background: var(--bg-surface);
+  color: var(--text-ivory);
+  cursor: pointer;
+  display: grid;
+  gap: 10px;
+  min-height: 44px;
+  font: inherit;
+  transition: border-color 0.2s ease, transform 0.2s ease, background 0.2s ease;
+}
+
+.lf-tier-btn:hover {
+  border-color: var(--border-hairline);
+}
+
+.lf-tier-btn[aria-pressed="true"] {
+  border-color: var(--accent-gold-soft);
+  background: var(--bg-surface-elevated);
+}
+
+.lf-tier-mini {
+  height: 76px;
+  border-radius: 10px;
+  padding: 10px 12px;
+}
+
+.lf-tier-name {
+  font-family: var(--font-serif);
+  font-size: 22px;
+  line-height: 1.05;
+  margin: 0;
+}
+
+.lf-tier-sub {
+  font-size: 12px;
+  color: var(--text-muted);
+  margin: 2px 0 0;
+  line-height: 1.35;
+}
+
+.lf-tier-detail {
+  margin-top: 12px;
+  border: 1px solid var(--border-amber);
+  background: rgba(168, 107, 45, 0.12);
+  padding: 14px 16px;
+}
+
+.lf-tier-detail p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--text-warm);
+}
+
+.lf-join-details {
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-surface);
+  padding: 0 16px;
+}
+
+.lf-join-details summary {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 15px;
+  color: var(--text-warm);
+  list-style: none;
+}
+
+.lf-join-details summary::-webkit-details-marker {
+  display: none;
+}
+
+.lf-join-details[open] {
+  padding-bottom: 16px;
+}
+
+.lf-footer {
+  border-top: 1px solid var(--border-soft);
+  padding-top: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  text-align: center;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
+.lf-footer-brand {
+  font-family: var(--font-serif);
+  font-size: 28px;
+  line-height: 1;
+  color: var(--text-ivory);
+}
+
+.lf-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 14px;
+}
+
+.lf-footer-links a {
+  text-decoration: none;
+  color: var(--text-warm);
+  min-height: 36px;
+  display: inline-flex;
+  align-items: center;
+  border-bottom: 1px solid var(--border-soft);
+}
+
+.lf-footer-links a:hover {
+  border-bottom-color: var(--accent-gold-soft);
+}
+
+.lf-badge-swatch {
+  height: 6px;
+  width: 100%;
+  border-radius: 3px;
+  margin-bottom: 12px;
+}
+
+.lf-badge-swatch.bronze {
+  background: linear-gradient(90deg, #5c3419, #b57a4a, #7d4c2a);
+}
+
+.lf-badge-swatch.silver {
+  background: linear-gradient(90deg, #4b525c, #d4d9e0, #68707c);
+}
+
+.lf-badge-swatch.gold {
+  background: linear-gradient(90deg, #745617, #f0cf7b, #9c7622);
+}
+
+.lf-badge-swatch.vip {
+  background: linear-gradient(90deg, #241b15, #e0a668, #241b15);
+}
+
+@media (min-width: 720px) {
+  .lf-hero {
+    grid-template-columns: 1.15fr 0.85fr;
+    padding: 40px 34px;
+  }
+
+  .lf-hero-actions {
+    grid-template-columns: auto auto;
+    justify-content: start;
+    align-items: center;
+  }
+
+  .lf-deck-wrap {
+    height: 250px;
+  }
+
+  .lf-step-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .lf-tier-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lf-deck-card,
+  .lf-tier-btn {
+    transition: none;
+  }
 }

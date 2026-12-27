@@ -72,32 +72,37 @@ export default function BadgesPage() {
           </section>
 
           <div style={{ display: "grid", gap: 12 }}>
-            {data.badges.map((b) => (
-              <section
-                key={b.badge}
-                className="panel"
-                style={{
-                  margin: 0,
-                  borderColor: b.unlocked ? "var(--accent-amber)" : "var(--border-soft)",
-                  opacity: b.unlocked ? 1 : 0.72,
-                }}
-              >
-                <div className="row between">
-                  <h2 style={{ margin: 0, fontSize: 28 }}>
-                    {b.unlocked ? "★ " : ""}
-                    {b.badge}
-                  </h2>
-                  <span className={b.unlocked ? "pill ok" : "pill"}>
-                    {b.unlocked ? "Unlocked" : `${b.threshold}+ stamps`}
-                  </span>
-                </div>
-                <p className="muted small" style={{ margin: "6px 0 0" }}>
-                  {b.unlocked
-                    ? `Earned ${formatLocalDateTime(b.unlocked_at)}`
-                    : `Unlocks permanently at ${b.threshold} lifetime stamps.`}
-                </p>
-              </section>
-            ))}
+            {data.badges.map((b) => {
+              const tone = b.badge.toLowerCase();
+              const swatchTone = tone === "bronze" || tone === "silver" || tone === "gold" || tone === "vip" ? tone : "gold";
+              return (
+                <section
+                  key={b.badge}
+                  className="panel"
+                  style={{
+                    margin: 0,
+                    borderColor: b.unlocked ? "var(--accent-amber)" : "var(--border-soft)",
+                    opacity: b.unlocked ? 1 : 0.72,
+                  }}
+                >
+                  <div className={`lf-badge-swatch ${swatchTone}`} aria-hidden="true" />
+                  <div className="row between">
+                    <h2 style={{ margin: 0, fontSize: 28 }}>
+                      {b.unlocked ? "★ " : ""}
+                      {b.badge}
+                    </h2>
+                    <span className={b.unlocked ? "pill ok" : "pill"}>
+                      {b.unlocked ? "Unlocked" : `${b.threshold}+ stamps`}
+                    </span>
+                  </div>
+                  <p className="muted small" style={{ margin: "6px 0 0" }}>
+                    {b.unlocked
+                      ? `Earned ${formatLocalDateTime(b.unlocked_at)}`
+                      : `Unlocks permanently at ${b.threshold} lifetime stamps.`}
+                  </p>
+                </section>
+              );
+            })}
           </div>
         </>
       )}

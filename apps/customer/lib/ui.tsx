@@ -15,11 +15,13 @@ export function CustomerShell({
   title,
   brandName,
   showNav = true,
+  wide = false,
   children,
 }: {
   title?: string;
   brandName?: string;
   showNav?: boolean;
+  wide?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -92,7 +94,7 @@ export function CustomerShell({
         {title && <span className="topbar-meta">{title}</span>}
       </header>
 
-      <main className={showNav ? "shell" : "shell no-nav"}>{children}</main>
+      <main className={`${showNav ? "shell" : "shell no-nav"}${wide ? " wide" : ""}`}>{children}</main>
 
       {showNav && (
         <nav className="bottom-nav" aria-label="Customer navigation">

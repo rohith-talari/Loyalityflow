@@ -7,12 +7,14 @@ export function OwnerShell({
   brandName,
   salonId,
   showNav = true,
+  wide = false,
   children,
 }: {
   title?: string;
   brandName?: string;
   salonId?: string;
   showNav?: boolean;
+  wide?: boolean;
   children: React.ReactNode;
 }) {
   const pathname = usePathname();
@@ -90,7 +92,7 @@ export function OwnerShell({
         {title && <span className="topbar-meta">{title}</span>}
       </header>
 
-      <main className={showNav ? "shell" : "shell narrow no-nav"}>{children}</main>
+      <main className={showNav ? "shell" : wide ? "shell no-nav" : "shell narrow no-nav"}>{children}</main>
 
       {showNav && (
         <nav className="bottom-nav no-print" aria-label="Owner navigation">
