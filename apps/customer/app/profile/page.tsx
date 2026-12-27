@@ -168,7 +168,7 @@ export default function ProfilePage() {
         idempotencyKey: generateIdempotencyKey(),
         body: { reason: "customer_profile_reissue" },
       });
-      setNotice(`Legacy card token rotated to v${res.token_version}. All stamps & badges preserved.`);
+      setNotice("Your old card link has been replaced. All stamps and badges are safe.");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -354,11 +354,11 @@ export default function ProfilePage() {
             </div>
             <div className="item">
               <div>
-                <strong>Legacy card token</strong>
-                <div className="muted small">Rotate if you shared an old screenshot.</div>
+                <strong>Old card link</strong>
+                <div className="muted small">Replace if you shared an old screenshot.</div>
               </div>
               <button type="button" className="button secondary" disabled={busy} onClick={reissue}>
-                Rotate token
+                Reset card link
               </button>
             </div>
             <div className="row" style={{ marginTop: 14 }}>

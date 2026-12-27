@@ -4,7 +4,7 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "LoyaltyFlow — Loyalty Card",
     short_name: "LoyaltyCard",
-    description: "Scan to collect salon stamps, unlock permanent badges, and redeem rewards.",
+    description: "Collect salon stamps, unlock badges, and redeem rewards.",
     start_url: "/card",
     scope: "/",
     display: "standalone",

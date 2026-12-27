@@ -1,8 +1,9 @@
 # LoyaltyFlow — Multi-Salon Digital Stamp Platform
 
-LoyaltyFlow pairs a hardened **Flask + PostgreSQL + Redis** API with **two separate mobile-first Next.js 15 PWAs**:
+LoyaltyFlow pairs a hardened **Flask + PostgreSQL + Redis** API with **three separate mobile-first Next.js 15 web apps**:
 - **`apps/customer`** (`:3000`) — Passwordless email-OTP customer accounts, scan-to-stamp (60-minute QR + GPS radius), stamp grid, permanent badge shelf (`Bronze`, `Silver`, `Gold`, `VIP`), 30-day rewards, ledger history, profile & STOP preferences.
-- **`apps/owner`** (`:3001`) — Owner/staff login & signup, Today dashboard, full-screen 60-minute rotating QR kiosk (with Screen Wake Lock), live check-in feed with owner stamp voiding, customer directory cards, reward redemption/void/reversal, geofence & team settings.
+- **`apps/owner`** (`:3001`) — Owner/staff login & signup, Today dashboard, full-screen 60-minute rotating QR kiosk (with Screen Wake Lock), live check-in feed with owner stamp voiding, customer directory cards, referrals, reward redemption/void/reversal, plan & billing (`/upgrade`), geofence & team settings.
+- **`apps/admin`** (`:3002`) — Separate, search-engine-blocked Host Admin console for the single host operator (Argon2id + TOTP 2FA + recovery codes) to manage salon subscriptions, reconcile payments, inspect audit logs, and download on-demand CSVs.
 
 ## Key Security & Architecture Rules
 1. **Scan-to-stamp, no staff approval**: Active 60-minute rotating QR opens `apps/customer` `/scan`. Server verifies: valid QR (`410`), logged-in customer (`401`), salon GPS configured (`409`), Haversine distance within salon radius (`403`, default `100 m`), and `20h` cooldown (`409`).

@@ -93,7 +93,7 @@ export default function AdminLoginPage() {
     <main style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 16 }}>
       <div className="card" style={{ width: "100%", maxWidth: 420 }}>
         <p style={{ fontSize: 11, letterSpacing: "0.14em", color: "var(--muted)", margin: 0, textTransform: "uppercase" }}>
-          Restricted Host Access
+          Host Admin
         </p>
         <h1 style={{ fontSize: 26, margin: "6px 0 14px" }}>Host Admin Sign In</h1>
         {error && (
@@ -124,12 +124,13 @@ export default function AdminLoginPage() {
               Add this setup key to your authenticator app (Google Authenticator, Authy, 1Password), then enter the 6-digit code.
             </p>
             <div style={{ background: "#0a0a0a", border: "1px solid var(--border)", borderRadius: 8, padding: 10 }}>
-              <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>Setup Key (Base32)</div>
+              <div style={{ fontSize: 11, color: "var(--muted)", marginBottom: 4 }}>Setup key (paste into Google Authenticator or Authy)</div>
               <code style={{ fontSize: 13, wordBreak: "break-all" }}>{totpSecret}</code>
               {otpauthUri && (
-                <div style={{ marginTop: 8, fontSize: 11, color: "var(--muted)", wordBreak: "break-all" }}>
-                  URI: <code>{otpauthUri}</code>
-                </div>
+                <details style={{ marginTop: 8, fontSize: 11, color: "var(--muted)" }}>
+                  <summary style={{ cursor: "pointer" }}>Advanced setup URI</summary>
+                  <code style={{ display: "block", marginTop: 4, wordBreak: "break-all" }}>{otpauthUri}</code>
+                </details>
               )}
             </div>
             <label style={{ fontSize: 12, color: "var(--muted)" }}>

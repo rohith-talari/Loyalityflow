@@ -621,7 +621,7 @@ def oidc_config():
 @auth.post("/api/auth/oidc/exchange")
 def oidc_exchange():
     if not current_app.config.get("OIDC_ENABLED"):
-        return fail("OIDC SSO is not enabled on this server. Use email/password login.", 501)
+        return fail("Single sign-on is not available. Please sign in with your email and password.", 501)
     return fail("OIDC authorization-code exchange adapter is a configuration stub; wire JWKS verification before enabling.", 501)
 
 
@@ -629,7 +629,7 @@ def oidc_exchange():
 @rate_limit(10, 3600, prefix="auth_register")
 def register():
     if not current_app.config.get("ALLOW_PUBLIC_SALON_SIGNUP", False):
-        return fail("Public salon registration is disabled. Contact a platform administrator.", 403)
+        return fail("New salon signups are paused right now. Please contact support to open your account.", 403)
     data = request.get_json(silent=True) or {}
     login_data = _validate_credentials(data)
     salon_name = str(data.get("salon_name", "")).strip()
@@ -656,7 +656,7 @@ def register():
             coords = (geo["latitude"], geo["longitude"])
             location_precision = geo["precision"]
     if not validate_timezone(tz_name):
-        return fail("Invalid IANA timezone")
+        return fail("Choose a valid timezone from the list.")
 
     # Pre-check existing email before creating the salon row to avoid leaving an orphan salon.
     if lookup_staff_login(login_data[0]):
@@ -768,7 +768,7 @@ def owner_email_request_code():
 
     delivered, ttl = _create_and_send_owner_email_code(salon=salon, staff=staff, email=email)
     if not delivered:
-        return fail("Email delivery is not configured on this server yet.", 503)
+        return fail("Verification emails can't be sent right now. Please try again shortly or contact support.", 503)
     return jsonify(
         {
             "status": "code_sent",
@@ -940,7 +940,7 @@ def owner_password_forgot_request_code():
                         f"Could not send reset email right now ({err_detail}). Please try again shortly.",
                         502,
                     )
-                return fail("Email delivery is not configured on this server yet.", 503)
+                return fail("Verification emails can't be sent right now. Please try again shortly or contact support.", 503)
 
     return jsonify(
         {
@@ -1654,7 +1654,7 @@ def admin_create_salon():
     if salon_email and ("@" not in salon_email or "." not in salon_email.split("@")[-1] or len(salon_email) > 255):
         return fail("Invalid salon email")
     if not validate_timezone(tz_name):
-        return fail("Invalid IANA timezone")
+        return fail("Choose a valid timezone from the list.")
 
     raw_lat = data.get("latitude")
     raw_lng = data.get("longitude")
@@ -1936,7 +1936,7 @@ def update_salon_settings(salon_id):
     if "timezone" in data:
         tz_name = str(data["timezone"]).strip()
         if not validate_timezone(tz_name):
-            return fail("Invalid IANA timezone identifier")
+            return fail("Choose a valid timezone from the list.")
         salon.timezone = tz_name
         changes["timezone"] = tz_name
     if "cooldown_hours" in data:

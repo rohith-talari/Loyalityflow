@@ -494,7 +494,7 @@ def _dispatch_salon_update_scoped(update_id, *, now_utc: datetime | None = None,
                 priority="marketing",
                 update_id=update.id,
                 key=f"upd-{update.id}-email",
-                subject=f"{salon.name} [{salon_code}]: {update.title}",
+                subject=f"{salon.name}: {update.title}",
                 text=f"Hi {customer.display_name},\n\n{update.body}{menu_hint}{salon_footer}",
                 now=ref_now,
             ):

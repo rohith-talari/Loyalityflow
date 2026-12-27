@@ -197,7 +197,7 @@ export default function OwnerUpgradePage() {
               <strong>{formatPrice(data.pricing.amount_paise, data.pricing.currency)}</strong> / {data.pricing.period_days} days
             </p>
             <p className="muted small" style={{ marginTop: 0 }}>
-              Price is set by the server. Plan activates only after Razorpay confirms payment via signed webhook.
+              Your plan activates automatically once Razorpay confirms your payment.
             </p>
 
             {data.subscription.status === "revoked" ? (
@@ -214,7 +214,7 @@ export default function OwnerUpgradePage() {
               </button>
             ) : (
               <p className="muted small" style={{ marginBottom: 0 }}>
-                Razorpay test keys are not configured on this server yet.
+                Online payments are not enabled yet. Contact support to renew your plan.
               </p>
             )}
           </section>

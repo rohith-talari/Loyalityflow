@@ -207,7 +207,7 @@ export default function SettingsPage() {
         },
       });
       form.reset();
-      setNotice({ kind: "ok", text: `Provisioned salon "${res.name}" (${res.id})` });
+      setNotice({ kind: "ok", text: `Created salon "${res.name}".` });
       const refreshed = await ownerFetch<MeResponse>("/api/auth/me");
       setMe(refreshed);
       setSalonId(res.id);
@@ -324,7 +324,7 @@ export default function SettingsPage() {
             </label>
             <p className="muted small" style={{ margin: "-8px 0 14px" }}>
               {data.salon.google_review_supported === false
-                ? "Run migrations 0011 and 0012 on the database to enable direct Google review prompts & 1/4-badge rewards."
+                ? "Google review links are not enabled yet. Contact support to turn them on."
                 : "Shown equally to every customer after each visit as a voluntary 'Review us on Google' button. No stamps or rewards are ever given for reviews (Google policy)."}
             </p>
             <p className="muted small" style={{ marginTop: 0 }}>
@@ -339,7 +339,7 @@ export default function SettingsPage() {
               </span>
             </p>
             <label htmlFor="st-tz">
-              IANA timezone
+              Timezone
               <input id="st-tz" className="field mono" name="timezone" list="iana-tz-list" defaultValue={data.salon.timezone} key={`tz-${data.salon.id}`} required disabled={!isOwner} />
               <datalist id="iana-tz-list">
                 {COMMON_TIMEZONES.map((tz) => (
@@ -349,7 +349,7 @@ export default function SettingsPage() {
             </label>
             <p className="muted small" style={{ margin: "2px 0 14px" }}>
               {data.salon.latitude !== null && data.salon.longitude !== null
-                ? "✓ Salon location detected automatically from your saved address."
+                ? "Salon location detected from your saved address."
                 : "Location will be detected automatically when you save a complete street address."}
             </p>
             <div className="grid-2">
@@ -450,7 +450,7 @@ export default function SettingsPage() {
                 </div>
                 {!data.sms_stats.provider_configured && (
                   <p className="small" style={{ color: "var(--danger-text)", margin: "4px 0 0" }}>
-                    To send real SMS, set BREVO_SMS_ENABLED=true (reuses BREVO_API_KEY), Twilio credentials (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER), or SMS_WEBHOOK_URL on Render.
+                    SMS reminders are not set up yet. Contact support to connect an SMS sender.
                   </p>
                 )}
               </div>
@@ -576,7 +576,7 @@ export default function SettingsPage() {
 
           {isAdmin && (
             <form className="panel" onSubmit={createSalon}>
-              <h2 style={{ marginTop: 0 }}>Platform admin • Provision salon</h2>
+              <h2 style={{ marginTop: 0 }}>Add a salon</h2>
               <label htmlFor="ad-name">
                 Salon name
                 <input id="ad-name" className="field" name="name" required />

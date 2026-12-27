@@ -115,7 +115,7 @@ export default function DashboardPage() {
         <div>
           <p className="eyebrow">Dashboard</p>
           <h1 className="title" style={{ margin: 0 }}>
-            {overview?.salon.name ?? "Today"}
+            Today
           </h1>
           <p className="muted small" style={{ margin: "4px 0 0" }}>
             {me?.user.email} ({me?.user.role})
