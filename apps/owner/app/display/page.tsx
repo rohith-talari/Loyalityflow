@@ -143,6 +143,9 @@ export default function DisplayPage() {
 
   return (
     <div className="kiosk-screen">
+      <div className="page-bg kiosk-bg" aria-hidden="true">
+        <img src="/images/hero-1.jpg" alt="" className="page-bg-img" decoding="async" />
+      </div>
       {!isFullscreen && (
         <div className="kiosk-controls no-print">
           {!kioskToken ? (

@@ -2,6 +2,15 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+function ownerBgForPath(pathname: string): string {
+  if (pathname === "/dashboard") return "/images/hero-1.jpg";
+  if (pathname === "/services") return "/images/hero-3.jpg";
+  if (pathname === "/customers" || pathname === "/feed" || pathname === "/rewards") {
+    return "/images/bg-wash.jpg";
+  }
+  return "/images/bg-auth.jpg";
+}
+
 export function OwnerShell({
   title,
   brandName,
@@ -17,9 +26,10 @@ export function OwnerShell({
   wide?: boolean;
   children: React.ReactNode;
 }) {
-  const pathname = usePathname();
+  const pathname = usePathname() || "";
   const q = salonId ? `?salonId=${encodeURIComponent(salonId)}` : "";
   const displayBrand = brandName ? `${brandName.replace(/\.$/, "")}.` : "LoyaltyFlow.";
+  const bgSrc = ownerBgForPath(pathname);
 
   const navItems = [
     {
@@ -85,6 +95,9 @@ export function OwnerShell({
 
   return (
     <div className="page-wrap">
+      <div className="page-bg" aria-hidden="true">
+        <img src={bgSrc} alt="" className="page-bg-img" decoding="async" />
+      </div>
       <header className="topbar no-print">
         <Link href={showNav ? `/dashboard${q}` : "/"} className="topbar-brand">
           <span className="topbar-title">{displayBrand}</span>

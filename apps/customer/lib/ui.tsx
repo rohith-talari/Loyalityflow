@@ -11,6 +11,16 @@ export type BadgeItem = {
   unlocked_at: string | null;
 };
 
+function customerBgForPath(pathname: string): string {
+  if (pathname === "/card" || pathname === "/rewards" || pathname === "/badges" || pathname === "/history") {
+    return "/images/bg-rewards.jpg";
+  }
+  if (pathname === "/menu") return "/images/hero-3.jpg";
+  if (pathname === "/join" || pathname === "/scan") return "/images/hero-2.jpg";
+  if (pathname === "/my-salons") return "/images/hero-1.jpg";
+  return "/images/bg-auth.jpg";
+}
+
 export function CustomerShell({
   title,
   brandName,
@@ -24,8 +34,9 @@ export function CustomerShell({
   wide?: boolean;
   children: React.ReactNode;
 }) {
-  const pathname = usePathname();
+  const pathname = usePathname() || "";
   const displayBrand = brandName ? `${brandName.replace(/\.$/, "")}.` : "LoyaltyFlow.";
+  const bgSrc = customerBgForPath(pathname);
 
   const navItems = [
     {
@@ -87,6 +98,9 @@ export function CustomerShell({
 
   return (
     <div className="page-wrap">
+      <div className="page-bg" aria-hidden="true">
+        <img src={bgSrc} alt="" className="page-bg-img" decoding="async" />
+      </div>
       <header className="topbar">
         <Link href={showNav ? "/card" : "/"} className="topbar-brand">
           <span className="topbar-title">{displayBrand}</span>
