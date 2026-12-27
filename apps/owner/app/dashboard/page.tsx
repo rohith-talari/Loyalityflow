@@ -181,13 +181,6 @@ export default function DashboardPage() {
 
       {overview && (
         <>
-          {!overview.salon.location_configured && (
-            <p className="toast error" role="alert">
-              Salon location is not set yet. <Link href={`/settings${q}`}>Set location in Settings</Link> before customers
-              can scan.
-            </p>
-          )}
-
           <div className="stats">
             <div className="stat-card">
               <b>{overview.members ?? "–"}</b>

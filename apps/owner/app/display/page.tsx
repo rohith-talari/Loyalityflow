@@ -173,12 +173,6 @@ export default function DisplayPage() {
         </p>
         <h1 className="kiosk-heading">Scan to collect your stamp</h1>
 
-        {data && !data.location_configured && (
-          <p className="toast error kiosk-banner" role="alert">
-            Set salon GPS in Settings before customers scan.
-          </p>
-        )}
-
         {error && !data && (
           <p className="toast error kiosk-banner" role="alert">
             {error}

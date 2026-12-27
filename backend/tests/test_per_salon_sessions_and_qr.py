@@ -110,19 +110,11 @@ def test_two_salon_browser_sessions_refresh_csrf_qr_and_selective_logout(
     )
     assert bad_swap.status_code in (400, 401, 403, 410)
 
-    # Too far rejected.
-    too_far = cust_client.post(
-        "/api/customer/scan",
-        headers=cust_a_headers,
-        json={"salon_id": str(salon_a.id), "qr_token": tok_a, "latitude": 18.0000, "longitude": 79.0000},
-    )
-    assert too_far.status_code in (400, 403)
-
-    # Valid scan at Salon A -> 1 stamp, Bronze badge.
+    # Valid scan at Salon A without requiring customer GPS -> 1 stamp, Bronze badge.
     scan_a1 = cust_client.post(
         "/api/customer/scan",
         headers=cust_a_headers,
-        json={"salon_id": str(salon_a.id), "qr_token": tok_a, "latitude": 17.4326, "longitude": 78.4071, "accuracy": 20},
+        json={"salon_id": str(salon_a.id), "qr_token": tok_a},
     )
     assert scan_a1.status_code == 200, scan_a1.get_json()
     assert scan_a1.get_json()["stamps"] == 1
