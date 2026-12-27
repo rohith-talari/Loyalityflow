@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ApiError, ownerFetch } from "../../lib/api";
+import { ApiError, ownerFetch, ownerLoginUrl, ownerLogout, resolveCurrentSlot, setTabSessionSlot } from "../../lib/api";
 import { LoadingPanel, OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
@@ -63,15 +63,21 @@ export default function DashboardPage() {
 
   useEffect(() => {
     const req = new URLSearchParams(window.location.search).get("salonId") ?? "";
+    const curNext = window.location.pathname + window.location.search;
     ownerFetch<MeResponse>("/api/auth/me")
       .then((res) => {
         setMe(res);
         const isAdmin = res.user.role === "platform_admin";
+        if (!isAdmin && req && res.user.salon_id !== req) {
+          window.location.href = ownerLoginUrl(curNext, { add: true });
+          return;
+        }
         const chosen = isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "";
+        if (!isAdmin && chosen) setTabSessionSlot(chosen);
         setSalonId(chosen);
       })
       .catch(() => {
-        window.location.href = "/login";
+        window.location.href = ownerLoginUrl(curNext);
       });
   }, []);
 
@@ -103,10 +109,14 @@ export default function DashboardPage() {
     return () => clearInterval(id);
   }, [salonId, load]);
 
-  const q = salonId ? `?salonId=${encodeURIComponent(salonId)}` : "";
+  const isAdminSession =
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).get("session") === "admin";
+  const q = salonId
+    ? `?salonId=${encodeURIComponent(salonId)}${isAdminSession ? "&session=admin" : ""}`
+    : "";
 
   async function logout() {
-    await ownerFetch("/api/auth/logout", { body: {}, skipRefresh: true }).catch(() => {});
+    await ownerLogout(resolveCurrentSlot(), false);
     window.location.href = "/login";
   }
 

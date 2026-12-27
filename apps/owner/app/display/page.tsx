@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { API, ApiError, ownerFetch } from "../../lib/api";
+import { API, ApiError, ownerFetch, ownerLoginUrl } from "../../lib/api";
 import { formatCountdown } from "../../lib/ui";
 
 type DisplayData = {
@@ -41,17 +41,21 @@ export default function DisplayPage() {
       return;
     }
     const explicitSalon = params.get("salonId") || "";
+    const curNext = window.location.pathname + window.location.search;
     ownerFetch<{ user: { role: string; salon_id: string | null } }>("/api/auth/me")
       .then((res) => {
         if (res.user.role === "platform_admin" && explicitSalon) {
           setSalonId(explicitSalon);
+        } else if (res.user.role !== "platform_admin" && explicitSalon && res.user.salon_id !== explicitSalon) {
+          window.location.href = ownerLoginUrl(curNext, { add: true });
+          return;
         } else {
           setSalonId(res.user.salon_id || "");
         }
         setReady(true);
       })
       .catch(() => {
-        window.location.href = "/login?next=/display";
+        window.location.href = ownerLoginUrl(curNext);
       });
   }, []);
 
@@ -77,7 +81,7 @@ export default function DisplayPage() {
       setError("");
     } catch (e) {
       if (!kioskToken && e instanceof ApiError && e.status === 401) {
-        window.location.href = "/login?next=/display";
+        window.location.href = ownerLoginUrl(window.location.pathname + window.location.search);
         return;
       }
       setError((e as Error).message || "Unable to refresh QR. Retrying…");

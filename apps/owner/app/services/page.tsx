@@ -1,6 +1,6 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useState } from "react";
-import { API, ApiError, ownerFetch, ownerUpload } from "../../lib/api";
+import { API, ApiError, ownerFetch, ownerLoginUrl, ownerUpload, setTabSessionSlot } from "../../lib/api";
 import { OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
@@ -105,13 +105,20 @@ export default function ServicesPage() {
 
   useEffect(() => {
     const req = new URLSearchParams(location.search).get("salonId") || "";
+    const curNext = window.location.pathname + window.location.search;
     ownerFetch<MeResponse>("/api/auth/me")
       .then((res) => {
         const isAdmin = res.user.role === "platform_admin";
-        setSalonId(isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
+        if (!isAdmin && req && res.user.salon_id !== req) {
+          window.location.href = ownerLoginUrl(curNext, { add: true });
+          return;
+        }
+        const chosen = isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "";
+        if (!isAdmin && chosen) setTabSessionSlot(chosen);
+        setSalonId(chosen);
       })
       .catch(() => {
-        window.location.href = "/login?next=/services";
+        window.location.href = ownerLoginUrl(curNext);
       });
   }, []);
 
@@ -129,7 +136,7 @@ export default function ServicesPage() {
       setUpdates(updRes.items);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = "/login?next=/services";
+        window.location.href = ownerLoginUrl(window.location.pathname + window.location.search);
         return;
       }
       setNote({ kind: "error", text: (e as Error).message });

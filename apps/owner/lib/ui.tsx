@@ -1,15 +1,22 @@
 "use client";
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ownerPath } from "./paths";
+import {
+  OwnerSessionInfo,
+  ownerLoginUrl,
+  ownerLogout,
+  ownerSessions,
+  resolveCurrentSlot,
+} from "./api";
 
 function ownerBgForPath(pathname: string): string {
-  if (pathname === "/dashboard") return ownerPath("/images/hero-1.jpg");
-  if (pathname === "/services") return ownerPath("/images/hero-3.jpg");
+  if (pathname === "/dashboard") return "/images/hero-1.jpg";
+  if (pathname === "/services") return "/images/hero-3.jpg";
   if (pathname === "/customers" || pathname === "/feed" || pathname === "/rewards") {
-    return ownerPath("/images/bg-wash.jpg");
+    return "/images/bg-wash.jpg";
   }
-  return ownerPath("/images/bg-auth.jpg");
+  return "/images/bg-auth.jpg";
 }
 
 export function OwnerShell({
@@ -28,9 +35,44 @@ export function OwnerShell({
   children: React.ReactNode;
 }) {
   const pathname = usePathname() || "";
-  const q = salonId ? `?salonId=${encodeURIComponent(salonId)}` : "";
+  const [adminMode, setAdminMode] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [sessions, setSessions] = useState<OwnerSessionInfo[]>([]);
+  const [loadingSessions, setLoadingSessions] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    setAdminMode(new URLSearchParams(window.location.search).get("session") === "admin");
+  }, [pathname]);
+
+  const qp = new URLSearchParams();
+  if (salonId) qp.set("salonId", salonId);
+  if (adminMode) qp.set("session", "admin");
+  const q = qp.toString() ? `?${qp.toString()}` : "";
   const displayBrand = brandName ? `${brandName.replace(/\.$/, "")}.` : "LoyaltyFlow.";
   const bgSrc = ownerBgForPath(pathname);
+
+  async function toggleSwitcher() {
+    const next = !menuOpen;
+    setMenuOpen(next);
+    if (next) {
+      setLoadingSessions(true);
+      const list = await ownerSessions();
+      setSessions(list);
+      setLoadingSessions(false);
+    }
+  }
+
+  async function handleLogoutCurrent() {
+    const slot = resolveCurrentSlot();
+    await ownerLogout(slot, false);
+    window.location.href = ownerLoginUrl();
+  }
+
+  async function handleLogoutAll() {
+    await ownerLogout(undefined, true);
+    window.location.href = ownerLoginUrl();
+  }
 
   const navItems = [
     {
@@ -94,16 +136,118 @@ export function OwnerShell({
     },
   ];
 
+  const activeSlot = typeof window !== "undefined" ? resolveCurrentSlot() : "";
+
   return (
     <div className="page-wrap">
       <div className="page-bg" aria-hidden="true">
         <img src={bgSrc} alt="" className="page-bg-img" decoding="async" />
       </div>
-      <header className="topbar no-print">
+      <header className="topbar no-print" style={{ position: "relative" }}>
         <Link href={showNav ? `/dashboard${q}` : "/"} className="topbar-brand">
           <span className="topbar-title">{displayBrand}</span>
         </Link>
-        {title && <span className="topbar-meta">{title}</span>}
+        <div className="row" style={{ gap: 8, alignItems: "center" }}>
+          {showNav && (
+            <button
+              type="button"
+              className="button secondary"
+              style={{ padding: "6px 10px", fontSize: 11, minHeight: 32 }}
+              onClick={() => void toggleSwitcher()}
+              aria-expanded={menuOpen}
+              aria-label="My Salons and sessions"
+            >
+              My Salons ▾
+            </button>
+          )}
+          {title && <span className="topbar-meta">{title}</span>}
+        </div>
+        {menuOpen && (
+          <div
+            className="panel"
+            role="menu"
+            style={{
+              position: "absolute",
+              top: "100%",
+              right: 12,
+              zIndex: 60,
+              width: "min(320px, calc(100vw - 24px))",
+              marginTop: 6,
+              padding: 12,
+            }}
+          >
+            <p className="eyebrow" style={{ marginTop: 0, marginBottom: 8 }}>
+              Signed-in salons
+            </p>
+            {loadingSessions && <p className="muted small">Checking active sessions…</p>}
+            {!loadingSessions && sessions.length === 0 && (
+              <p className="muted small" style={{ marginTop: 0 }}>
+                No other active sessions found.
+              </p>
+            )}
+            {!loadingSessions &&
+              sessions.map((s) => {
+                const href = s.salon_id
+                  ? `/dashboard?salonId=${encodeURIComponent(s.salon_id)}`
+                  : "/salons";
+                const isHere = s.slot === activeSlot;
+                return (
+                  <Link
+                    key={s.slot}
+                    href={href}
+                    className="item"
+                    onClick={() => setMenuOpen(false)}
+                    style={{
+                      textDecoration: "none",
+                      color: "inherit",
+                      padding: "8px 6px",
+                      borderColor: isHere ? "var(--accent-amber)" : undefined,
+                    }}
+                  >
+                    <div>
+                      <strong className="small">
+                        {s.salon_name}
+                        {isHere ? " (this tab)" : ""}
+                      </strong>
+                      <div className="muted small" style={{ fontSize: 11 }}>
+                        {s.salon_code ? `${s.salon_code} · ` : ""}
+                        {s.email}
+                      </div>
+                    </div>
+                    <span className="pill" style={{ fontSize: 10 }}>
+                      {isHere ? "Active" : "Switch"}
+                    </span>
+                  </Link>
+                );
+              })}
+            <div className="grid-2" style={{ gap: 6, marginTop: 10 }}>
+              <Link
+                href={ownerLoginUrl(undefined, { add: true })}
+                className="button secondary"
+                style={{ fontSize: 11, padding: "8px 10px" }}
+                onClick={() => setMenuOpen(false)}
+              >
+                + Add salon
+              </Link>
+              <button
+                type="button"
+                className="button secondary"
+                style={{ fontSize: 11, padding: "8px 10px" }}
+                onClick={() => void handleLogoutCurrent()}
+              >
+                Log out
+              </button>
+            </div>
+            <button
+              type="button"
+              className="button danger"
+              style={{ width: "100%", marginTop: 6, fontSize: 11, padding: "8px 10px" }}
+              onClick={() => void handleLogoutAll()}
+            >
+              Log out of all salons
+            </button>
+          </div>
+        )}
       </header>
 
       <main className={showNav ? "shell" : wide ? "shell no-nav" : "shell narrow no-nav"}>{children}</main>

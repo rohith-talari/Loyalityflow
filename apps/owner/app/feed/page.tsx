@@ -1,7 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
-import { ApiError, generateIdempotencyKey, ownerFetch } from "../../lib/api";
-import { ownerPath } from "../../lib/paths";
+import { ApiError, generateIdempotencyKey, ownerFetch, ownerLoginUrl, setTabSessionSlot } from "../../lib/api";
 import { LoadingPanel, OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
@@ -43,13 +42,21 @@ export default function FeedPage() {
 
   useEffect(() => {
     const req = new URLSearchParams(window.location.search).get("salonId") ?? "";
+    const curNext = window.location.pathname + window.location.search;
     ownerFetch<MeResponse>("/api/auth/me")
       .then((res) => {
         setMe(res);
-        setSalonId(res.user.role === "platform_admin" ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
+        const isAdmin = res.user.role === "platform_admin";
+        if (!isAdmin && req && res.user.salon_id !== req) {
+          window.location.href = ownerLoginUrl(curNext, { add: true });
+          return;
+        }
+        const chosen = isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "";
+        if (!isAdmin && chosen) setTabSessionSlot(chosen);
+        setSalonId(chosen);
       })
       .catch(() => {
-        window.location.href = ownerPath("/login");
+        window.location.href = ownerLoginUrl(curNext);
       });
   }, []);
 
@@ -69,7 +76,7 @@ export default function FeedPage() {
       setServices(svcRes.services);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = ownerPath("/login");
+        window.location.href = "/login";
         return;
       }
       setError((e as Error).message);

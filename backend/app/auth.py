@@ -9,6 +9,7 @@ from sqlalchemy.exc import IntegrityError
 from .audit import record_audit
 from .db_rls import (
     admin_list_salons_rows,
+    clear_rls_context,
     create_salon_row,
     insert_staff_refresh_token,
     lookup_staff_by_id,
@@ -165,6 +166,93 @@ def _decode_jwt(raw: str, expected_type: str) -> dict | None:
         return None
 
 
+def _session_slot(salon_id) -> str:
+    if salon_id in (None, ""):
+        return "admin"
+    return uuid.UUID(str(salon_id)).hex
+
+
+def _normalize_slot(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    val = str(raw).strip().lower()
+    if val == "admin":
+        return "admin"
+    if len(val) == 32 and all(ch in "0123456789abcdef" for ch in val):
+        return val
+    try:
+        return uuid.UUID(val).hex
+    except (ValueError, TypeError):
+        return None
+
+
+def _cookie_names_for_slot(slot: str | None) -> tuple[str, str, str]:
+    cfg = current_app.config
+    a, r, c = cfg["JWT_ACCESS_COOKIE_NAME"], cfg["JWT_REFRESH_COOKIE_NAME"], cfg["CSRF_COOKIE_NAME"]
+    if not slot:
+        return a, r, c
+    return f"{a}_{slot}", f"{r}_{slot}", f"{c}_{slot}"
+
+
+def _present_slot_cookies(base_name: str) -> list[tuple[str, str]]:
+    prefix = f"{base_name}_"
+    found: list[tuple[str, str]] = []
+    for key, val in request.cookies.items():
+        if key.startswith(prefix) and val:
+            slot = _normalize_slot(key[len(prefix):])
+            if slot:
+                found.append((slot, val))
+    return found
+
+
+def _requested_slot_from_request(data: dict | None = None, *, allow_query: bool = True) -> tuple[str | None, bool]:
+    """Return (normalized_slot, header_or_explicit_present). Never grants authority — selects cookie slot only."""
+    hdr = request.headers.get("X-Salon-Session")
+    if hdr is not None and str(hdr).strip() != "":
+        return _normalize_slot(hdr), True
+    if data:
+        for field in ("session_slot", "salon_id"):
+            if data.get(field) not in (None, ""):
+                return _normalize_slot(str(data.get(field))), True
+    if allow_query:
+        q_val = request.args.get("session") or request.args.get("salonId")
+        if q_val:
+            return _normalize_slot(q_val), True
+    return None, False
+
+
+def _resolve_cookie_for_request(
+    base_name: str,
+    *,
+    data: dict | None = None,
+    allow_view_salon: bool = True,
+    allow_query: bool = False,
+) -> tuple[str | None, str | None, bool]:
+    """Resolve (slot, cookie_value, explicit_slot_requested) for reading access or refresh cookies."""
+    req_slot, explicit = _requested_slot_from_request(data, allow_query=allow_query)
+    if explicit:
+        if not req_slot:
+            return None, None, True
+        return req_slot, request.cookies.get(f"{base_name}_{req_slot}", "") or None, True
+
+    if allow_view_salon and request.view_args and request.view_args.get("salon_id"):
+        view_slot = _normalize_slot(str(request.view_args.get("salon_id")))
+        if view_slot:
+            val = request.cookies.get(f"{base_name}_{view_slot}", "")
+            if val:
+                return view_slot, val, False
+
+    legacy = request.cookies.get(base_name, "")
+    if legacy:
+        return None, legacy, False
+
+    slots = _present_slot_cookies(base_name)
+    if len(slots) == 1:
+        return slots[0][0], slots[0][1], False
+
+    return None, None, False
+
+
 def _set_auth_cookies(
     response,
     access_jwt: str,
@@ -172,8 +260,10 @@ def _set_auth_cookies(
     csrf_token: str,
     *,
     remember_me: bool = False,
+    slot: str | None = None,
 ) -> None:
     cfg = current_app.config
+    access_name, refresh_name, csrf_name = _cookie_names_for_slot(slot)
     common = {
         "secure": cfg["COOKIE_SECURE"],
         "samesite": cfg["COOKIE_SAMESITE"],
@@ -181,7 +271,7 @@ def _set_auth_cookies(
     }
     persistent_max_age = cfg["OWNER_REMEMBER_TTL_SECONDS"] if remember_me else None
     response.set_cookie(
-        cfg["JWT_ACCESS_COOKIE_NAME"],
+        access_name,
         access_jwt,
         max_age=cfg["JWT_ACCESS_TTL_SECONDS"],
         httponly=True,
@@ -189,7 +279,7 @@ def _set_auth_cookies(
         **common,
     )
     response.set_cookie(
-        cfg["JWT_REFRESH_COOKIE_NAME"],
+        refresh_name,
         refresh_jwt,
         max_age=persistent_max_age,
         httponly=True,
@@ -197,7 +287,7 @@ def _set_auth_cookies(
         **common,
     )
     response.set_cookie(
-        cfg["CSRF_COOKIE_NAME"],
+        csrf_name,
         csrf_token,
         max_age=persistent_max_age,
         httponly=False,
@@ -206,11 +296,24 @@ def _set_auth_cookies(
     )
 
 
-def _clear_auth_cookies(response) -> None:
+def _clear_auth_cookies(response, *, slot: str | None = None, clear_all: bool = False) -> None:
     cfg = current_app.config
-    response.delete_cookie(cfg["JWT_ACCESS_COOKIE_NAME"], path="/", domain=cfg["COOKIE_DOMAIN"])
-    response.delete_cookie(cfg["JWT_REFRESH_COOKIE_NAME"], path="/api/auth", domain=cfg["COOKIE_DOMAIN"])
-    response.delete_cookie(cfg["CSRF_COOKIE_NAME"], path="/", domain=cfg["COOKIE_DOMAIN"])
+    if clear_all:
+        seen_slots: set[str | None] = {None}
+        for base in (cfg["JWT_ACCESS_COOKIE_NAME"], cfg["JWT_REFRESH_COOKIE_NAME"], cfg["CSRF_COOKIE_NAME"]):
+            for s, _ in _present_slot_cookies(base):
+                seen_slots.add(s)
+        for s in seen_slots:
+            a_name, r_name, c_name = _cookie_names_for_slot(s)
+            response.delete_cookie(a_name, path="/", domain=cfg["COOKIE_DOMAIN"])
+            response.delete_cookie(r_name, path="/api/auth", domain=cfg["COOKIE_DOMAIN"])
+            response.delete_cookie(c_name, path="/", domain=cfg["COOKIE_DOMAIN"])
+        return
+
+    a_name, r_name, c_name = _cookie_names_for_slot(slot)
+    response.delete_cookie(a_name, path="/", domain=cfg["COOKIE_DOMAIN"])
+    response.delete_cookie(r_name, path="/api/auth", domain=cfg["COOKIE_DOMAIN"])
+    response.delete_cookie(c_name, path="/", domain=cfg["COOKIE_DOMAIN"])
 
 
 def _mask_email(email: str) -> str:
@@ -293,6 +396,7 @@ def _session_response(
     last_verified_at: datetime | None = None,
 ):
     lv = last_verified_at or utcnow()
+    slot = _session_slot(staff.salon_id)
     access_jwt = _issue_access_jwt(staff, remember_me=remember_me, last_verified_at=lv)
     refresh_jwt, _ = _issue_refresh_jwt(staff, family_id=family_id, remember_me=remember_me, last_verified_at=lv)
     csrf_token = new_token(18)
@@ -304,6 +408,7 @@ def _session_response(
         "csrf_token": csrf_token,
         "expires_in": current_app.config["JWT_ACCESS_TTL_SECONDS"],
         "salon_id": str(staff.salon_id) if staff.salon_id else None,
+        "session_slot": slot,
         "role": staff.role,
         "email_verified": user["email_verified"],
         "needs_email_verification": user["needs_email_verification"],
@@ -313,14 +418,15 @@ def _session_response(
     if extra:
         body.update(extra)
     resp = make_response(jsonify(body), status)
-    _set_auth_cookies(resp, access_jwt, refresh_jwt, csrf_token, remember_me=remember_me)
+    _set_auth_cookies(resp, access_jwt, refresh_jwt, csrf_token, remember_me=remember_me, slot=slot)
     return resp
 
 
-def _verify_csrf_if_cookie_auth() -> bool:
+def _verify_csrf_if_cookie_auth(slot: str | None = None) -> bool:
     if request.method in SAFE_METHODS:
         return True
-    csrf_cookie = request.cookies.get(current_app.config["CSRF_COOKIE_NAME"], "")
+    _, _, csrf_name = _cookie_names_for_slot(slot)
+    csrf_cookie = request.cookies.get(csrf_name, "")
     csrf_header = request.headers.get("X-CSRF-Token", "")
     if not csrf_cookie or not csrf_header:
         return False
@@ -343,25 +449,36 @@ def _detached_staff(info: dict) -> Staff:
 
 
 def current_staff(*, enforce_csrf: bool = True) -> Staff | None:
-    """Resolve authenticated staff from Bearer header (preferred) or HttpOnly access cookie."""
+    """Resolve authenticated staff from Bearer header (preferred) or per-salon HttpOnly access cookie."""
     header = request.headers.get("Authorization", "")
     used_cookie = False
+    cookie_slot: str | None = None
+    explicit_slot = False
     raw = ""
     if header.startswith("Bearer "):
         raw = header[7:].strip()
     else:
-        raw = request.cookies.get(current_app.config["JWT_ACCESS_COOKIE_NAME"], "")
+        cookie_slot, found, explicit_slot = _resolve_cookie_for_request(
+            current_app.config["JWT_ACCESS_COOKIE_NAME"],
+            allow_view_salon=True,
+            allow_query=False,
+        )
+        raw = found or ""
         used_cookie = bool(raw)
 
     if not raw:
         return None
-    if used_cookie and enforce_csrf and not _verify_csrf_if_cookie_auth():
+    if used_cookie and enforce_csrf and not _verify_csrf_if_cookie_auth(cookie_slot):
         g.auth_error = "Invalid or missing CSRF token"
         return None
 
     payload = _decode_jwt(raw, "access")
     if not payload or payload.get("role") == "customer":
         return None
+    if used_cookie and cookie_slot is not None:
+        # Ensure the JWT inside lf_access_<slot> genuinely belongs to that exact slot.
+        if _session_slot(payload.get("salon_id")) != cookie_slot:
+            return None
     if payload.get("rm") and payload.get("lv") is not None:
         try:
             lv_ts = int(payload["lv"])
@@ -379,6 +496,8 @@ def current_staff(*, enforce_csrf: bool = True) -> Staff | None:
     info = lookup_staff_by_id(staff_uuid)
     if not info or not info["is_active"]:
         return None
+    if used_cookie and cookie_slot is not None and _session_slot(info["salon_id"]) != cookie_slot:
+        return None
     if info["salon_id"] is not None:
         set_tenant_context(info["salon_id"])
         staff = db.session.get(Staff, staff_uuid)
@@ -392,6 +511,8 @@ def current_staff(*, enforce_csrf: bool = True) -> Staff | None:
     else:
         staff = _detached_staff(info)
     g.current_staff = staff
+    g.current_auth_slot = cookie_slot if used_cookie else _session_slot(staff.salon_id)
+    g.current_auth_explicit_slot = explicit_slot
     return staff
 
 
@@ -949,22 +1070,39 @@ def login():
 def refresh():
     data = request.get_json(silent=True) or {}
     raw = str(data.get("refresh_token") or "").strip()
+    cookie_slot: str | None = None
     if not raw:
-        raw = request.cookies.get(current_app.config["JWT_REFRESH_COOKIE_NAME"], "")
+        cookie_slot, found, _ = _resolve_cookie_for_request(
+            current_app.config["JWT_REFRESH_COOKIE_NAME"],
+            data=data,
+            allow_view_salon=False,
+            allow_query=True,
+        )
+        raw = found or ""
     if not raw:
         return fail("Refresh token required", 401)
 
     payload = _decode_jwt(raw, "refresh")
     if not payload or "jti" not in payload:
         resp = make_response(fail("Invalid or expired refresh token", 401))
-        _clear_auth_cookies(resp)
+        _clear_auth_cookies(resp, slot=cookie_slot)
+        return resp
+    if cookie_slot is not None and _session_slot(payload.get("salon_id")) != cookie_slot:
+        resp = make_response(fail("Session does not match requested salon", 401))
+        _clear_auth_cookies(resp, slot=cookie_slot)
         return resp
 
     now = utcnow()
     row = lookup_staff_refresh(payload["jti"])
     if not row or not constant_time_equal(row["token_hash"], token_hash(raw)):
         resp = make_response(fail("Refresh token not recognized", 401))
-        _clear_auth_cookies(resp)
+        _clear_auth_cookies(resp, slot=cookie_slot)
+        return resp
+
+    target_slot = _session_slot(row["salon_id"])
+    if cookie_slot is not None and target_slot != cookie_slot:
+        resp = make_response(fail("Session does not match requested salon", 401))
+        _clear_auth_cookies(resp, slot=cookie_slot)
         return resp
 
     if row["salon_id"] is not None:
@@ -995,7 +1133,7 @@ def refresh():
             )
             db.session.commit()
         resp = make_response(fail("Session expired. Please sign in again.", 401))
-        _clear_auth_cookies(resp)
+        _clear_auth_cookies(resp, slot=target_slot)
         return resp
 
     remember_me = bool(payload.get("rm", False))
@@ -1033,7 +1171,7 @@ def refresh():
             ),
             401,
         )
-        _clear_auth_cookies(resp)
+        _clear_auth_cookies(resp, slot=target_slot)
         return resp
 
     new_access = _issue_access_jwt(staff, remember_me=remember_me, last_verified_at=lv_dt)
@@ -1065,29 +1203,83 @@ def refresh():
                 "csrf_token": csrf_token,
                 "expires_in": current_app.config["JWT_ACCESS_TTL_SECONDS"],
                 "salon_id": str(staff.salon_id) if staff.salon_id else None,
+                "session_slot": target_slot,
                 "role": staff.role,
                 "user": _user_summary(staff),
                 **_reverify_meta(remember_me, lv_dt),
             }
         )
     )
-    _set_auth_cookies(resp, new_access, new_refresh, csrf_token, remember_me=remember_me)
+    _set_auth_cookies(resp, new_access, new_refresh, csrf_token, remember_me=remember_me, slot=target_slot)
     return resp
 
 
 @auth.post("/api/auth/logout")
 def logout():
     data = request.get_json(silent=True) or {}
-    raw = str(data.get("refresh_token") or "").strip() or request.cookies.get(
-        current_app.config["JWT_REFRESH_COOKIE_NAME"], ""
-    )
-    staff = current_staff(enforce_csrf=False)
     now = utcnow()
+    if data.get("all") is True:
+        raws: list[str] = []
+        body_rt = str(data.get("refresh_token") or "").strip()
+        if body_rt:
+            raws.append(body_rt)
+        legacy_rt = request.cookies.get(current_app.config["JWT_REFRESH_COOKIE_NAME"], "")
+        if legacy_rt:
+            raws.append(legacy_rt)
+        for _s, rt_val in _present_slot_cookies(current_app.config["JWT_REFRESH_COOKIE_NAME"]):
+            raws.append(rt_val)
+        revoked = 0
+        seen_families: set[str] = set()
+        for rt in raws:
+            payload = _decode_jwt(rt, "refresh")
+            if not payload or "jti" not in payload:
+                continue
+            row = lookup_staff_refresh(payload["jti"])
+            if row and str(row["family_id"]) not in seen_families:
+                seen_families.add(str(row["family_id"]))
+                rotate_or_revoke_staff_refresh(
+                    token_id=row["id"],
+                    family_id=row["family_id"],
+                    now=now,
+                    revoke_family=True,
+                )
+                if row["salon_id"] is not None:
+                    set_tenant_context(row["salon_id"])
+                else:
+                    clear_rls_context()
+                record_audit(
+                    "auth.logout",
+                    salon_id=row["salon_id"],
+                    actor_staff_id=row["staff_id"],
+                    actor_type="staff",
+                    metadata={"scope": "all"},
+                )
+                revoked += 1
+        db.session.commit()
+        clear_rls_context()
+        resp = make_response(jsonify({"status": "logged_out_all", "revoked_sessions": revoked}))
+        _clear_auth_cookies(resp, clear_all=True)
+        return resp
+
+    cookie_slot: str | None = None
+    raw = str(data.get("refresh_token") or "").strip()
+    if not raw:
+        cookie_slot, found, _ = _resolve_cookie_for_request(
+            current_app.config["JWT_REFRESH_COOKIE_NAME"],
+            data=data,
+            allow_view_salon=False,
+            allow_query=True,
+        )
+        raw = found or ""
+    staff = current_staff(enforce_csrf=False)
+    target_slot = cookie_slot
     if raw:
         payload = _decode_jwt(raw, "refresh")
         if payload and "jti" in payload:
             row = lookup_staff_refresh(payload["jti"])
             if row:
+                if cookie_slot is None:
+                    target_slot = _session_slot(row["salon_id"])
                 rotate_or_revoke_staff_refresh(
                     token_id=row["id"],
                     family_id=row["family_id"],
@@ -1100,6 +1292,8 @@ def logout():
                         if info["salon_id"] is not None:
                             set_tenant_context(info["salon_id"])
                         staff = _detached_staff(info)
+    if target_slot is None and staff is not None:
+        target_slot = _session_slot(staff.salon_id)
     record_audit(
         "auth.logout",
         salon_id=staff.salon_id if staff else None,
@@ -1107,9 +1301,129 @@ def logout():
         actor_type="staff",
     )
     db.session.commit()
-    resp = make_response(jsonify({"status": "logged_out"}))
-    _clear_auth_cookies(resp)
+    resp = make_response(jsonify({"status": "logged_out", "session_slot": target_slot}))
+    _clear_auth_cookies(resp, slot=target_slot)
     return resp
+
+
+@auth.get("/api/auth/sessions")
+def list_sessions():
+    """Validate and summarize all active owner/staff salon sessions in this browser (no tokens returned)."""
+    from .security import format_salon_code
+
+    access_base = current_app.config["JWT_ACCESS_COOKIE_NAME"]
+    refresh_base = current_app.config["JWT_REFRESH_COOKIE_NAME"]
+    candidate_slots: list[str | None] = []
+    for s, _ in _present_slot_cookies(access_base):
+        if s not in candidate_slots:
+            candidate_slots.append(s)
+    for s, _ in _present_slot_cookies(refresh_base):
+        if s not in candidate_slots:
+            candidate_slots.append(s)
+    if request.cookies.get(access_base) or request.cookies.get(refresh_base):
+        candidate_slots.append(None)
+
+    now = utcnow()
+    sessions = []
+    seen_out: set[str] = set()
+    try:
+        for slot in candidate_slots:
+            a_name, r_name, _ = _cookie_names_for_slot(slot)
+            raw_a = request.cookies.get(a_name, "")
+            raw_r = request.cookies.get(r_name, "")
+            staff_id = None
+            salon_id = None
+
+            if raw_a:
+                payload = _decode_jwt(raw_a, "access")
+                if payload and payload.get("role") != "customer":
+                    if slot is None or _session_slot(payload.get("salon_id")) == slot:
+                        expired_reverify = False
+                        if payload.get("rm") and payload.get("lv") is not None:
+                            try:
+                                if int(now.timestamp()) - int(payload["lv"]) >= current_app.config["OWNER_REVERIFY_SECONDS"]:
+                                    expired_reverify = True
+                            except (ValueError, TypeError):
+                                expired_reverify = True
+                        if not expired_reverify:
+                            try:
+                                staff_id = uuid.UUID(payload["sub"])
+                                salon_id = uuid.UUID(payload["salon_id"]) if payload.get("salon_id") else None
+                            except (KeyError, ValueError, TypeError):
+                                staff_id = None
+
+            if not staff_id and raw_r:
+                payload = _decode_jwt(raw_r, "refresh")
+                if payload and "jti" in payload:
+                    if slot is None or _session_slot(payload.get("salon_id")) == slot:
+                        row = lookup_staff_refresh(payload["jti"])
+                        if (
+                            row
+                            and constant_time_equal(row["token_hash"], token_hash(raw_r))
+                            and row["revoked_at"] is None
+                            and row["expires_at"] > now
+                        ):
+                            expired_reverify = False
+                            if payload.get("rm") and payload.get("lv") is not None:
+                                try:
+                                    if int(now.timestamp()) - int(payload["lv"]) >= current_app.config["OWNER_REVERIFY_SECONDS"]:
+                                        expired_reverify = True
+                                except (ValueError, TypeError):
+                                    expired_reverify = True
+                            if not expired_reverify:
+                                staff_id = row["staff_id"]
+                                salon_id = row["salon_id"]
+
+            if not staff_id:
+                continue
+            info = lookup_staff_by_id(staff_id)
+            if not info or not info["is_active"]:
+                continue
+            resolved_slot = _session_slot(info["salon_id"])
+            if slot is not None and resolved_slot != slot:
+                continue
+            if resolved_slot in seen_out:
+                continue
+
+            if info["salon_id"] is not None:
+                set_tenant_context(info["salon_id"])
+                salon = db.session.get(Salon, info["salon_id"])
+                if not salon or not salon.is_active:
+                    continue
+                sessions.append(
+                    {
+                        "slot": resolved_slot,
+                        "salon_id": str(salon.id),
+                        "salon_code": format_salon_code(salon.id),
+                        "salon_name": salon.name,
+                        "salon_timezone": salon.timezone,
+                        "email": info["email"],
+                        "full_name": info.get("full_name") or "",
+                        "role": info["role"],
+                        "email_verified": bool(salon.email_verified_at),
+                        "needs_email_verification": not bool(salon.email_verified_at),
+                    }
+                )
+            else:
+                clear_rls_context()
+                sessions.append(
+                    {
+                        "slot": "admin",
+                        "salon_id": None,
+                        "salon_code": None,
+                        "salon_name": "All Salons (Admin)",
+                        "salon_timezone": None,
+                        "email": info["email"],
+                        "full_name": info.get("full_name") or "",
+                        "role": info["role"],
+                        "email_verified": True,
+                        "needs_email_verification": False,
+                    }
+                )
+            seen_out.add(resolved_slot)
+    finally:
+        clear_rls_context()
+    return jsonify({"sessions": sessions})
 
 
 @auth.get("/api/auth/me")
@@ -1117,7 +1431,9 @@ def me():
     staff = current_staff(enforce_csrf=False)
     if not staff:
         return fail("Authentication required", 401)
-    csrf_token = request.cookies.get(current_app.config["CSRF_COOKIE_NAME"]) or new_token(18)
+    slot = getattr(g, "current_auth_slot", None)
+    _, _, csrf_name = _cookie_names_for_slot(slot)
+    csrf_token = request.cookies.get(csrf_name) or new_token(18)
     salons = []
     if staff.role == "platform_admin":
         salons = [
@@ -1128,10 +1444,19 @@ def me():
         salon = db.session.get(Salon, staff.salon_id)
         if salon:
             salons = [{"id": str(salon.id), "name": salon.name, "timezone": salon.timezone}]
-    resp = make_response(jsonify({"user": _user_summary(staff), "salons": salons, "csrf_token": csrf_token}))
-    if not request.cookies.get(current_app.config["CSRF_COOKIE_NAME"]):
+    resp = make_response(
+        jsonify(
+            {
+                "user": _user_summary(staff),
+                "salons": salons,
+                "csrf_token": csrf_token,
+                "session_slot": slot or _session_slot(staff.salon_id),
+            }
+        )
+    )
+    if not request.cookies.get(csrf_name):
         resp.set_cookie(
-            current_app.config["CSRF_COOKIE_NAME"],
+            csrf_name,
             csrf_token,
             max_age=current_app.config["JWT_REFRESH_TTL_SECONDS"],
             httponly=False,

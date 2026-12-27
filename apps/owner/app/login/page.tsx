@@ -1,7 +1,7 @@
 "use client";
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
-import { ownerFetch } from "../../lib/api";
+import { ownerFetch, setTabSessionSlot } from "../../lib/api";
 import { OwnerShell } from "../../lib/ui";
 
 export default function LoginPage() {
@@ -11,11 +11,15 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    const reason = new URLSearchParams(window.location.search).get("reason");
+    const params = new URLSearchParams(window.location.search);
+    const reason = params.get("reason");
+    const addMode = params.get("add") === "1";
     if (reason === "reverify") {
       setNotice("Your 10-day security check is due. Sign in to stay logged in for another 10 days.");
     } else if (reason === "reset") {
       setNotice("Password updated. Sign in with your new password.");
+    } else if (addMode) {
+      setNotice("Sign in to another salon — your existing salon sessions in this browser stay active.");
     }
   }, []);
 
@@ -30,7 +34,11 @@ export default function LoginPage() {
       remember_me: rememberMe,
     };
     try {
-      const d = await ownerFetch<{ salon_id: string | null }>("/api/auth/login", { skipRefresh: true, body });
+      const d = await ownerFetch<{ salon_id: string | null; session_slot?: string }>("/api/auth/login", {
+        skipRefresh: true,
+        body,
+      });
+      setTabSessionSlot(d.session_slot || d.salon_id || "admin");
       const nextParam = new URLSearchParams(window.location.search).get("next");
       if (nextParam && nextParam.startsWith("/")) {
         window.location.href = nextParam;

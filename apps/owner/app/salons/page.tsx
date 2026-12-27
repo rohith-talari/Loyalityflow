@@ -1,7 +1,7 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ApiError, ownerFetch } from "../../lib/api";
+import { ApiError, ownerFetch, ownerLogout, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
 
 type MeResponse = {
@@ -36,7 +36,7 @@ export default function AdminSalonsPage() {
 
   const load = useCallback(async () => {
     try {
-      const res = await ownerFetch<{ items: AdminSalon[] }>("/api/admin/salons");
+      const res = await ownerFetch<{ items: AdminSalon[] }>("/api/admin/salons", { sessionSlot: "admin" });
       setSalons(res.items || []);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -50,7 +50,8 @@ export default function AdminSalonsPage() {
   }, []);
 
   useEffect(() => {
-    ownerFetch<MeResponse>("/api/auth/me")
+    setTabSessionSlot("admin");
+    ownerFetch<MeResponse>("/api/auth/me", { sessionSlot: "admin" })
       .then((res) => {
         if (res.user.role !== "platform_admin") {
           window.location.href = res.user.salon_id
@@ -130,6 +131,7 @@ export default function AdminSalonsPage() {
     if (ownerPass) payload.owner_password = ownerPass;
     try {
       const res = await ownerFetch<{ id: string; salon_code?: string; name: string }>("/api/admin/salons", {
+        sessionSlot: "admin",
         body: payload,
       });
       form.reset();
@@ -155,6 +157,7 @@ export default function AdminSalonsPage() {
     try {
       await ownerFetch(`/api/admin/salons/${encodeURIComponent(salon.id)}`, {
         method: "PATCH",
+        sessionSlot: "admin",
         body: { is_active: !salon.is_active },
       });
       setNotice({
@@ -170,7 +173,12 @@ export default function AdminSalonsPage() {
   }
 
   async function logout() {
-    await ownerFetch("/api/auth/logout", { body: {}, skipRefresh: true }).catch(() => {});
+    await ownerLogout("admin", false);
+    window.location.href = "/login";
+  }
+
+  async function logoutAll() {
+    await ownerLogout(undefined, true);
     window.location.href = "/login";
   }
 
@@ -192,9 +200,17 @@ export default function AdminSalonsPage() {
             </p>
           )}
         </div>
-        <button type="button" className="button secondary" onClick={logout}>
-          Log out
-        </button>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          <Link href="/login?add=1" className="button secondary">
+            + Add salon
+          </Link>
+          <button type="button" className="button secondary" onClick={logout}>
+            Log out
+          </button>
+          <button type="button" className="button danger" onClick={logoutAll}>
+            Log out all
+          </button>
+        </div>
       </div>
 
       {notice && (
@@ -237,7 +253,7 @@ export default function AdminSalonsPage() {
       {!loading && salons.length > 0 && (
         <div className="grid-cards" style={{ marginBottom: 18 }}>
           {salons.map((s) => {
-            const q = `?salonId=${encodeURIComponent(s.id)}`;
+            const q = `?salonId=${encodeURIComponent(s.id)}&session=admin`;
             return (
               <section className="panel" key={s.id} style={{ margin: 0 }}>
                 <div className="row between" style={{ gap: 8, marginBottom: 6 }}>

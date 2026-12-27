@@ -248,9 +248,10 @@ def test_owner_remember_me_persistent_and_10_day_reverify(app, client, make_salo
     make_staff("stay@x.test", role="owner", salon=salon)
 
     # remember_me=False -> session refresh cookie (no Max-Age)
+    refresh_cookie_prefix = f"lf_refresh_{salon.id.hex}="
     r_sess = client.post("/api/auth/login", json={"email": "stay@x.test", "password": "StrongPassword123!", "remember_me": False})
     assert r_sess.status_code == 200 and r_sess.get_json()["remember_me"] is False
-    set_cookies_sess = [v for k, v in r_sess.headers.items() if k.lower() == "set-cookie" and v.startswith("lf_refresh=")]
+    set_cookies_sess = [v for k, v in r_sess.headers.items() if k.lower() == "set-cookie" and v.startswith(refresh_cookie_prefix)]
     assert set_cookies_sess and "Max-Age=" not in set_cookies_sess[0]
 
     # remember_me=True -> persistent refresh cookie (365d) + 10-day reverify window
@@ -259,7 +260,7 @@ def test_owner_remember_me_persistent_and_10_day_reverify(app, client, make_salo
     rem_body = r_rem.get_json()
     assert rem_body["remember_me"] is True
     assert rem_body["last_verified_at"] and rem_body["reverify_due_at"]
-    set_cookies_rem = [v for k, v in r_rem.headers.items() if k.lower() == "set-cookie" and v.startswith("lf_refresh=")]
+    set_cookies_rem = [v for k, v in r_rem.headers.items() if k.lower() == "set-cookie" and v.startswith(refresh_cookie_prefix)]
     assert set_cookies_rem and f"Max-Age={app.config['OWNER_REMEMBER_TTL_SECONDS']}" in set_cookies_rem[0]
 
     # Refreshing preserves original last_verified_at (does NOT slide the 10-day clock)

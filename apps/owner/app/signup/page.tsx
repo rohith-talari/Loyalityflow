@@ -1,8 +1,7 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ownerFetch } from "../../lib/api";
-import { ownerPath } from "../../lib/paths";
+import { ownerFetch, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
 
 export default function SignupPage() {
@@ -77,7 +76,7 @@ export default function SignupPage() {
       return;
     }
     try {
-      await ownerFetch<{ salon_id: string | null }>("/api/auth/register", {
+      const res = await ownerFetch<{ salon_id: string | null; session_slot?: string }>("/api/auth/register", {
         skipRefresh: true,
         body: {
           salon_name: f.get("salon_name"),
@@ -90,7 +89,10 @@ export default function SignupPage() {
           password: f.get("password"),
         },
       });
-      window.location.href = ownerPath("/verify-email?from=signup");
+      setTabSessionSlot(res.session_slot || res.salon_id || "");
+      window.location.href = res.salon_id
+        ? `/verify-email?from=signup&salonId=${encodeURIComponent(res.salon_id)}`
+        : "/verify-email?from=signup";
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);
