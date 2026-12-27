@@ -1,17 +1,22 @@
 # Render Blueprint for LoyaltyFlow (Two Separate Websites + Flask API + Postgres + Redis).
+# Region set to Singapore (ap-southeast-1) for lowest latency from India (~40-90ms vs ~300ms US).
+# NOTE: Updating region in render.yaml applies to NEW Blueprint deploys only; existing US services stay live until cutover.
 # Fill in every `sync: false` environment variable in the Render dashboard after creating the Blueprint.
 databases:
   - name: loyaltyflow-db
+    region: singapore
     plan: free
 
 services:
   - type: keyvalue
     name: loyaltyflow-redis
+    region: singapore
     plan: free
     ipAllowList: []
 
   - type: web
     name: loyaltyflow-api
+    region: singapore
     runtime: docker
     rootDir: backend
     plan: free
@@ -50,6 +55,7 @@ services:
 
   - type: web
     name: loyaltyflow-customer
+    region: singapore
     runtime: docker
     rootDir: apps/customer
     plan: free
@@ -59,6 +65,7 @@ services:
 
   - type: web
     name: loyaltyflow-owner
+    region: singapore
     runtime: docker
     rootDir: apps/owner
     plan: free
