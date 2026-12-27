@@ -589,9 +589,17 @@ def _create_customer_card_at_salon(
     ua = (request.headers.get("User-Agent") or "")[:255] or None
     referrer = None
     if ref_code_input:
-        cand = CustomerProfile.query.filter_by(salon_id=salon.id, referral_code=ref_code_input).first()
-        if cand and cand.email != email:
-            referrer = cand
+        from .models import LoyaltyProgram
+
+        prog = LoyaltyProgram.query.filter_by(salon_id=salon.id).first()
+        if prog is None or prog.referrals_enabled:
+            cand = CustomerProfile.query.filter_by(
+                salon_id=salon.id,
+                referral_code=ref_code_input,
+                referral_code_disabled=False,
+            ).first()
+            if cand and cand.email != email:
+                referrer = cand
 
     member_token = new_token(32)
     member_code = _unique_member_code(salon.name)

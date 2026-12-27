@@ -1,4 +1,5 @@
-"""Tests verifying scans work without customer location and never store customer lat/lng."""
+"""Tests for location reliability, accuracy enforcement, privacy (no customer lat/lng stored), and per-salon scoping."""
+from app.extensions import db
 from app.geo import parse_accuracy, parse_coordinates
 from app.models import Visit
 from app.qr_service import ensure_daily_qr
@@ -23,17 +24,16 @@ def test_parse_accuracy_validates_strictly():
     assert parse_accuracy(True) == (None, False)
 
 
-def test_scan_works_without_customer_location_and_never_stores_coords(
+def test_scan_rejects_weak_and_invalid_accuracy_and_never_widens_radius(
     app, make_salon, make_staff, bearer_headers, customer_headers
 ):
-    salon, _ = make_salon(name="No-Geo Salon", latitude=None, longitude=None)
-    other_salon, _ = make_salon(name="Other Salon", latitude=17.5000, longitude=78.5000)
+    salon, _ = make_salon(name="Geo Salon", latitude=17.4326, longitude=78.4071, geofence_radius_meters=100)
+    other_salon, _ = make_salon(name="Other Salon", latitude=17.5000, longitude=78.5000, geofence_radius_meters=100)
     make_staff("geo-owner@x.test", role="owner", salon=salon)
     make_staff("other-owner@x.test", role="owner", salon=other_salon)
     other_h = bearer_headers("other-owner@x.test")
 
     c = app.test_client()
-    # Owner B still cannot edit Salon A's settings.
     assert (
         c.patch(
             f"/api/salons/{salon.id}/settings",
@@ -43,29 +43,64 @@ def test_scan_works_without_customer_location_and_never_stores_coords(
         in (401, 403)
     )
 
-    cust_h, cust = customer_headers(salon.id, name="Kiran", email="kiran@nogeo.test")
+    cust_h, cust = customer_headers(salon.id, name="Kiran", email="kiran@geo.test")
     with app.app_context():
         _, token = ensure_daily_qr(salon)
 
-    # Valid scan succeeds with NO latitude/longitude/accuracy and even when salon GPS is unset.
+    assert c.post(
+        "/api/customer/scan",
+        headers=cust_h,
+        json={"salon_id": str(salon.id), "qr_token": token, "latitude": 0, "longitude": 0, "accuracy_meters": 10},
+    ).get_json()["code"] == "invalid_location"
+
+    assert c.post(
+        "/api/customer/scan",
+        headers=cust_h,
+        json={"salon_id": str(salon.id), "qr_token": token, "latitude": 17.4326, "longitude": 78.4071, "accuracy_meters": -5},
+    ).get_json()["code"] == "invalid_accuracy"
+
+    r_weak = c.post(
+        "/api/customer/scan",
+        headers=cust_h,
+        json={"salon_id": str(salon.id), "qr_token": token, "latitude": 17.4326, "longitude": 78.4071, "accuracy_meters": 320},
+    )
+    assert r_weak.status_code == 400 and r_weak.get_json()["code"] == "weak_accuracy"
+
+    r_far = c.post(
+        "/api/customer/scan",
+        headers=cust_h,
+        json={"salon_id": str(salon.id), "qr_token": token, "latitude": 17.4340, "longitude": 78.4071, "accuracy_meters": 120},
+    )
+    assert r_far.status_code == 403 and r_far.get_json()["code"] == "out_of_range"
+
+    with app.app_context():
+        assert Visit.query.filter_by(salon_id=salon.id, customer_id=cust["id"]).count() == 0
+
     r_ok = c.post(
         "/api/customer/scan",
         headers=cust_h,
-        json={"salon_id": str(salon.id), "qr_token": token},
+        json={"salon_id": str(salon.id), "qr_token": token, "latitude": 17.4326, "longitude": 78.4071, "accuracy_meters": 18},
     )
-    assert r_ok.status_code == 200, r_ok.get_json()
-    assert r_ok.get_json()["stamps"] == 1
+    assert r_ok.status_code == 200 and r_ok.get_json()["stamps"] == 1
     with app.app_context():
         v = Visit.query.filter_by(salon_id=salon.id, customer_id=cust["id"]).one()
         assert v.latitude is None and v.longitude is None
-        assert v.distance_meters is None
+        assert v.accuracy_meters == 18.0
 
-    # Repeat scan immediately returns idempotent already_stamped=True without adding a second stamp.
-    r_rep = c.post(
+
+def test_salon_location_not_set_adds_no_stamp_or_cooldown(app, make_salon, customer_headers):
+    salon, _ = make_salon(name="Unset Salon", latitude=None, longitude=None)
+    cust_h, cust = customer_headers(salon.id, name="Dev", email="dev@unset.test")
+    with app.app_context():
+        _, token = ensure_daily_qr(salon)
+
+    c = app.test_client()
+    r = c.post(
         "/api/customer/scan",
         headers=cust_h,
-        json={"salon_id": str(salon.id), "qr_token": token},
+        json={"salon_id": str(salon.id), "qr_token": token, "latitude": 17.4326, "longitude": 78.4071, "accuracy_meters": 12},
     )
-    assert r_rep.status_code == 200
-    assert r_rep.get_json()["already_stamped"] is True
-    assert r_rep.get_json()["stamps"] == 1
+    assert r.status_code == 409 and r.get_json()["code"] == "salon_location_not_set"
+    with app.app_context():
+        assert Visit.query.filter_by(salon_id=salon.id, customer_id=cust["id"]).count() == 0
+        db.session.rollback()

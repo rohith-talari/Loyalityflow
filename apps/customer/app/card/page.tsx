@@ -247,12 +247,9 @@ export default function CardPage() {
             <ReviewPrompt
               salonName={card.salon}
               reviewUrl={card.google_review_url}
-              status={card.google_review_status}
-              supported={card.google_review_supported ?? true}
-              eyebrow="Share your experience"
+              eyebrow="Share your feedback"
               title={`Review ${card.salon} on Google`}
-              subtitle={`Post one genuine Google review for ${card.salon} to earn 1/4 badge (+1 stamp) once verified.`}
-              onStatusChange={(next) => setCard((prev) => (prev ? { ...prev, google_review_status: next } : prev))}
+              subtitle={`Thanks for visiting ${card.salon}! Leaving a Google review is optional and helps other guests.`}
             />
           )}
 

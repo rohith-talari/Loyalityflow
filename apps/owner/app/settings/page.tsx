@@ -311,7 +311,7 @@ export default function SettingsPage() {
             <p className="muted small" style={{ margin: "-8px 0 14px" }}>
               {data.salon.google_review_supported === false
                 ? "Run migrations 0011 and 0012 on the database to enable direct Google review prompts & 1/4-badge rewards."
-                : "When set, customers are automatically prompted to review your salon after earning a badge (1 review per customer; +1 stamp / 1/4 badge after you verify it)."}
+                : "Shown equally to every customer after each visit as a voluntary 'Review us on Google' button. No stamps or rewards are ever given for reviews (Google policy)."}
             </p>
             <p className="muted small" style={{ marginTop: 0 }}>
               {data.salon.salon_code && (

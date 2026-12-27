@@ -98,17 +98,14 @@ export default function BadgesPage() {
             )}
           </section>
 
-          {latestBadge && data.google_review_direct && data.google_review_url && !reviewDismissed && (
+          {data.google_review_direct && data.google_review_url && !reviewDismissed && (
             <ReviewPrompt
               salonName={data.salon}
               reviewUrl={data.google_review_url}
-              status={data.google_review_status}
-              supported={data.google_review_supported ?? true}
-              eyebrow={`${latestBadge.badge} badge earned • Review reward`}
-              title={`Enjoyed ${data.salon || "your visit"}?`}
-              subtitle={`Post one genuine Google review for ${data.salon || "this salon"} to earn 1/4 badge (+1 stamp) after owner verification.`}
-              onStatusChange={(next) => setData((prev) => (prev ? { ...prev, google_review_status: next } : prev))}
-              onDismiss={data.google_review_status ? undefined : dismissReview}
+              eyebrow="Share your feedback"
+              title={`Review ${data.salon || "us"} on Google`}
+              subtitle={`Leaving a Google review for ${data.salon || "this salon"} is optional and helps other guests.`}
+              onDismiss={dismissReview}
             />
           )}
 

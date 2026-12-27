@@ -67,23 +67,37 @@ def test_60_minute_qr_rotation_and_expired_410_and_removed_legacy_endpoints(app,
 def test_geofence_out_of_range_and_missing_location(app, client, make_salon, customer_headers):
     s_noloc, _ = make_salon(name="No Loc", latitude=None, longitude=None)
     c_noloc, _ = customer_headers(s_noloc.id, email="noloc@example.com")
-    # Location blocking is removed: customers can stamp directly using a valid 60-minute QR without GPS.
     r_noloc = client.post(
         "/api/customer/scan",
         headers=c_noloc,
-        json={"salon_id": str(s_noloc.id), "qr_token": _qr_token(client, s_noloc.id)},
+        json={"salon_id": str(s_noloc.id), "qr_token": _qr_token(client, s_noloc.id), "latitude": 12.9716, "longitude": 77.5946},
     )
-    assert r_noloc.status_code == 200 and r_noloc.get_json()["stamps"] == 1
+    assert r_noloc.status_code == 409 and r_noloc.get_json()["code"] == "salon_location_not_set"
 
     salon, _ = make_salon(name="Geo Salon", latitude=12.9716, longitude=77.5946, geofence_radius_meters=100)
     c_h, _ = customer_headers(salon.id, email="geo@example.com")
     tok = _qr_token(client, salon.id)
 
-    # Missing coordinates still succeeds when QR token is valid.
-    r_ok = client.post("/api/customer/scan", headers=c_h, json={"salon_id": str(salon.id), "qr_token": tok})
+    r_missing = client.post("/api/customer/scan", headers=c_h, json={"salon_id": str(salon.id), "qr_token": tok})
+    assert r_missing.status_code == 400 and r_missing.get_json()["code"] == "invalid_location"
+
+    r_far = client.post(
+        "/api/customer/scan",
+        headers=c_h,
+        json={"salon_id": str(salon.id), "qr_token": tok, "latitude": 12.9748, "longitude": 77.5946},
+    )
+    assert r_far.status_code == 403 and r_far.get_json()["code"] == "out_of_range"
+    assert r_far.get_json()["distance_meters"] > 100
+
+    r_ok = client.post(
+        "/api/customer/scan",
+        headers=c_h,
+        json={"salon_id": str(salon.id), "qr_token": tok, "latitude": 12.9719, "longitude": 77.5946, "accuracy_meters": 12},
+    )
     assert r_ok.status_code == 200
     body = r_ok.get_json()
     assert body["status"] == "stamped" and body["stamps"] == 1 and body["already_stamped"] is False
+    assert body["distance_meters"] < 100
 
 
 def test_double_scan_idempotency_and_20h_cooldown(app, client, make_salon, customer_headers):

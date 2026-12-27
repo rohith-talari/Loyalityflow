@@ -1043,8 +1043,15 @@ def customer_card_me():
                 for h in history_rows
             ],
             "referral_code": profile.referral_code if profile else None,
+            "referral_code_disabled": bool(profile.referral_code_disabled) if profile else False,
+            "referrals_enabled": bool(program.referrals_enabled) if program else True,
             "referral_url": f"{_base_url()}/join?salon={salon.id}&ref={profile.referral_code}"
-            if (profile and profile.referral_code)
+            if (
+                profile
+                and profile.referral_code
+                and not profile.referral_code_disabled
+                and (program is None or program.referrals_enabled)
+            )
             else None,
             "referral_count": referral_count,
             "referrals_per_badge": badge_shelf["referrals_per_badge"],
@@ -1095,6 +1102,25 @@ def customer_badges_me():
     return jsonify(payload)
 
 
+@growth.post("/api/customer/reviews/click")
+def customer_click_google_review():
+    """Record that a customer tapped 'Review us on Google' (click only; never claims a review was posted)."""
+    customer, err = _customer_guard()
+    if err:
+        return err
+    from .google_review import record_google_review_click
+
+    data = request.get_json(silent=True) or {}
+    rec, err_msg, status = record_google_review_click(
+        salon_id=customer.salon_id,
+        customer_id=customer.id,
+        visit_id=data.get("visit_id"),
+    )
+    if err_msg:
+        return error(err_msg, status)
+    return jsonify(rec), status
+
+
 @growth.post("/api/customer/reviews/claim")
 def customer_claim_google_review():
     customer, err = _customer_guard()
@@ -1109,19 +1135,27 @@ def customer_claim_google_review():
         reviewer_name=data.get("reviewer_name", ""),
     )
     if err_msg:
-        return error(err_msg, status)
+        return error(err_msg, status, "review_rewards_disabled")
     return jsonify(rec), status
 
 
 @growth.get("/api/salons/<salon_id>/reviews")
 def owner_list_google_reviews(salon_id):
     from .auth import require_staff
-    from .google_review import has_google_reviews_table, list_salon_reviews
+    from .google_review import count_salon_review_clicks, has_google_review_clicks_table
 
     staff = require_staff(salon_id)
     if not staff:
         return error("Not authorised", 401)
-    return jsonify({"supported": has_google_reviews_table(), "items": list_salon_reviews(uuid.UUID(salon_id))})
+    sid = uuid.UUID(salon_id)
+    return jsonify(
+        {
+            "supported": has_google_review_clicks_table(),
+            "incentives_enabled": False,
+            "click_count": count_salon_review_clicks(sid),
+            "items": [],
+        }
+    )
 
 
 @growth.post("/api/salons/<salon_id>/reviews/<uuid:review_id>/approve")
@@ -1131,7 +1165,7 @@ def owner_approve_google_review(salon_id, review_id):
 
     staff = require_staff(salon_id, "owner", "manager")
     if not staff:
-        return error("Only owners and managers can verify reviews", 403)
+        return error("Only owners and managers can manage review settings", 403)
     res, err_msg, status = decide_google_review_claim(
         salon_id=uuid.UUID(salon_id),
         review_id=review_id,
@@ -1139,7 +1173,7 @@ def owner_approve_google_review(salon_id, review_id):
         approve=True,
     )
     if err_msg:
-        return error(err_msg, status)
+        return error(err_msg, status, "review_rewards_disabled")
     return jsonify(res), status
 
 
@@ -1150,7 +1184,7 @@ def owner_reject_google_review(salon_id, review_id):
 
     staff = require_staff(salon_id, "owner", "manager")
     if not staff:
-        return error("Only owners and managers can verify reviews", 403)
+        return error("Only owners and managers can manage review settings", 403)
     res, err_msg, status = decide_google_review_claim(
         salon_id=uuid.UUID(salon_id),
         review_id=review_id,
@@ -1158,7 +1192,7 @@ def owner_reject_google_review(salon_id, review_id):
         approve=False,
     )
     if err_msg:
-        return error(err_msg, status)
+        return error(err_msg, status, "review_rewards_disabled")
     return jsonify(res), status
 
 

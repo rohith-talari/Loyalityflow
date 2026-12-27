@@ -2,7 +2,7 @@
 import uuid
 from datetime import datetime, timedelta
 from flask import current_app
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 from .audit import record_audit
 from .extensions import db
@@ -52,11 +52,13 @@ def count_visited_referrals(salon_id, referrer_customer_id) -> int:
         db.session.execute(
             select(func.count(func.distinct(CustomerProfile.customer_id)))
             .join(Visit, Visit.customer_id == CustomerProfile.customer_id)
+            .outerjoin(ReferralAward, ReferralAward.referred_customer_id == CustomerProfile.customer_id)
             .where(
                 CustomerProfile.salon_id == salon_id,
                 CustomerProfile.referred_by == referrer_customer_id,
                 Visit.salon_id == salon_id,
                 Visit.status == "stamped",
+                or_(ReferralAward.id.is_(None), ReferralAward.status != "reversed"),
             )
         ).scalar_one()
         or 0
@@ -547,12 +549,40 @@ def scan_to_stamp_atomic(
         raise LoyaltyError(str(exc), 409, "idempotency_conflict") from exc
 
     coords = parse_coordinates(latitude, longitude)
-    distance = (
-        haversine_meters(coords[0], coords[1], float(salon.latitude), float(salon.longitude))
-        if (coords and salon.latitude is not None and salon.longitude is not None)
-        else None
-    )
-    accuracy, _acc_valid = parse_accuracy(accuracy_meters)
+    if not coords:
+        raise LoyaltyError(
+            "Location permission is required to verify you are at the salon.",
+            400,
+            "invalid_location",
+        )
+    if salon.latitude is None or salon.longitude is None:
+        raise LoyaltyError(
+            "Salon location has not been configured yet. Ask the salon owner to save their location in Settings.",
+            409,
+            "salon_location_not_set",
+        )
+
+    distance = haversine_meters(coords[0], coords[1], float(salon.latitude), float(salon.longitude))
+    radius = int(salon.geofence_radius_meters or 100)
+    accuracy, acc_valid = parse_accuracy(accuracy_meters)
+    if not acc_valid:
+        raise LoyaltyError(
+            "GPS accuracy reading was invalid. Please try again with location enabled.",
+            400,
+            "invalid_accuracy",
+        )
+    max_acc = int(current_app.config.get("MAX_SCAN_ACCURACY_METERS", 150) or 150)
+    if accuracy is not None and accuracy > max_acc:
+        raise LoyaltyError(
+            f"Your GPS signal is too weak (±{int(round(accuracy))} m). Step near a window or turn on precise location and try again.",
+            400,
+            "weak_accuracy",
+            extra={
+                "accuracy_meters": round(accuracy, 1),
+                "max_accuracy_meters": max_acc,
+                "salon_name": salon.name,
+            },
+        )
 
     try:
         profile = db.session.get(CustomerProfile, customer.id)
@@ -621,6 +651,20 @@ def scan_to_stamp_atomic(
             save_idempotent_response(salon.id, scope, idempotency_key, req_hash, 200, body)
             db.session.commit()
             return body, 200
+
+        # Geofence check (performed before cooldown so out-of-range attempts return clear 403 and start no cooldown).
+        if distance > radius:
+            db.session.rollback()
+            raise LoyaltyError(
+                f"You appear to be {int(round(distance))} m away (must be within {radius} m of {salon.name}).",
+                403,
+                "out_of_range",
+                extra={
+                    "distance_meters": round(distance, 1),
+                    "radius_meters": radius,
+                    "salon_name": salon.name,
+                },
+            )
 
         # Cooldown check (default 20 hours between stamped visits).
         if salon.cooldown_hours > 0:
@@ -718,7 +762,9 @@ def scan_to_stamp_atomic(
             and potential_referrer_id in locked_customers
         ):
             referrer = locked_customers[potential_referrer_id]
-            if program.referral_bonus_stamps > 0:
+            ref_prof = CustomerProfile.query.filter_by(salon_id=salon.id, customer_id=referrer.id).first()
+            ref_allowed = bool(program.referrals_enabled) and not (ref_prof and ref_prof.referral_code_disabled)
+            if ref_allowed and program.referral_bonus_stamps > 0:
                 already_awarded = db.session.execute(
                     select(ReferralAward.id).where(ReferralAward.referred_customer_id == locked_cust.id)
                 ).first()
@@ -730,6 +776,7 @@ def scan_to_stamp_atomic(
                             referred_customer_id=locked_cust.id,
                             source_visit_id=visit.id,
                             bonus_stamps=program.referral_bonus_stamps,
+                            status="awarded",
                             awarded_at=now,
                         )
                     )
@@ -778,14 +825,15 @@ def scan_to_stamp_atomic(
             # Every 3 distinct friends who joined this same salon and completed their first visit
             # unlocks one next unearned badge tier permanently.
             db.session.flush()
-            visited_refs = count_visited_referrals(salon.id, referrer.id)
-            referral_badge_unlocked = _unlock_next_referral_badge(
-                salon_id=salon.id,
-                referrer=referrer,
-                visit_id=visit.id,
-                referral_count=visited_refs,
-                now=now,
-            )
+            if ref_allowed:
+                visited_refs = count_visited_referrals(salon.id, referrer.id)
+                referral_badge_unlocked = _unlock_next_referral_badge(
+                    salon_id=salon.id,
+                    referrer=referrer,
+                    visit_id=visit.id,
+                    referral_count=visited_refs,
+                    now=now,
+                )
 
         first_reward = unlocked_rewards[0] if unlocked_rewards else None
         record_audit(
@@ -962,9 +1010,12 @@ def void_stamp_atomic(
         referrer = locked_customers[referrer_id]
         refs_after = count_visited_referrals(salon.id, referrer.id)
         lost_milestone = (refs_before // REFERRALS_PER_BADGE) > (refs_after // REFERRALS_PER_BADGE)
-        if ref_award:
+        if ref_award and ref_award.status == "awarded":
             bonus_n = ref_award.bonus_stamps
-            db.session.delete(ref_award)
+            ref_award.status = "reversed"
+            ref_award.reversed_at = now
+            ref_award.reversed_by_staff_id = staff.id
+            ref_award.reversal_reason = f"Referred visit voided: {clean_reason}"[:255]
             ref_rev = _reverse_stamps(
                 salon=salon,
                 customer=referrer,
@@ -1281,3 +1332,92 @@ def reissue_card_atomic(
     save_idempotent_response(salon_id, scope, idempotency_key, req_hash, 200, body)
     db.session.commit()
     return body, 200
+
+
+def reverse_referral_award_atomic(
+    *,
+    salon: Salon,
+    staff,
+    award_id,
+    reason: str,
+    now_utc: datetime | None = None,
+) -> tuple[dict, int]:
+    """Reverse a single fraudulent referral bonus with ledger debit and audit record, keeping the friend's visit."""
+    now = now_utc or utcnow()
+    clean_reason = " ".join(str(reason or "").split()).strip()
+    if len(clean_reason) < 3:
+        raise LoyaltyError("Provide a short reason (at least 3 characters).", 400, "missing_reason")
+
+    award = db.session.execute(
+        select(ReferralAward)
+        .where(ReferralAward.id == award_id, ReferralAward.salon_id == salon.id)
+        .with_for_update()
+    ).scalar_one_or_none()
+    if not award:
+        raise LoyaltyError("Referral bonus record not found", 404, "not_found")
+    if award.status == "reversed":
+        raise LoyaltyError("Referral bonus was already reversed", 409, "already_reversed")
+
+    referrer = db.session.execute(
+        select(Customer)
+        .where(Customer.id == award.referrer_customer_id, Customer.salon_id == salon.id)
+        .with_for_update()
+    ).scalar_one_or_none()
+    program = db.session.execute(
+        select(LoyaltyProgram).where(LoyaltyProgram.salon_id == salon.id).with_for_update()
+    ).scalar_one_or_none()
+    if not referrer or not program:
+        db.session.rollback()
+        raise LoyaltyError("Associated customer or loyalty program not found", 409)
+
+    refs_before = count_visited_referrals(salon.id, referrer.id)
+    award.status = "reversed"
+    award.reversed_at = now
+    award.reversed_by_staff_id = staff.id
+    award.reversal_reason = clean_reason[:255]
+    db.session.flush()
+
+    refs_after = count_visited_referrals(salon.id, referrer.id)
+    lost_milestone = (refs_before // REFERRALS_PER_BADGE) > (refs_after // REFERRALS_PER_BADGE)
+
+    rev = _reverse_stamps(
+        salon=salon,
+        customer=referrer,
+        program=program,
+        staff=staff,
+        visit_id=award.source_visit_id,
+        delta=award.bonus_stamps,
+        reason=f"Referral bonus reversed: {clean_reason}",
+        now=now,
+        prefer_source_type="referral_bonus",
+        lost_referral_milestone=lost_milestone,
+    )
+    record_audit(
+        "referral.bonus_reversed",
+        salon_id=salon.id,
+        actor_staff_id=staff.id,
+        actor_type="staff",
+        entity_type="referral_award",
+        entity_id=award.id,
+        metadata={
+            "member_code": referrer.member_code,
+            "referred_customer_id": str(award.referred_customer_id),
+            "bonus_stamps_reversed": award.bonus_stamps,
+            "reason": award.reversal_reason,
+            "voided_rewards": rev["voided_rewards"],
+            "revoked_badges": rev["revoked_badges"],
+        },
+    )
+    db.session.commit()
+    return (
+        {
+            "award_id": str(award.id),
+            "status": "reversed",
+            "bonus_stamps_reversed": award.bonus_stamps,
+            "referrer_stamps_balance": rev["stamps_balance"],
+            "referrer_lifetime_stamps": rev["lifetime_stamps"],
+            "revoked_badges": rev["revoked_badges"],
+            "voided_rewards": rev["voided_rewards"],
+        },
+        200,
+    )

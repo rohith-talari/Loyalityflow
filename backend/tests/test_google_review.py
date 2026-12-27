@@ -92,7 +92,7 @@ def test_review_only_prompted_when_owner_sets_url(client, make_salon, customer_h
 
 def test_one_time_review_claim_and_quarter_badge_approval(client, make_salon, make_staff, bearer_headers, customer_headers):
     from app.extensions import db
-    from app.models import StampLedger
+    from app.models import SalonGoogleReviewClick
 
     salon, *_ = make_salon(name="Trend Studio")
     other_salon, *_ = make_salon(name="Other Studio")
@@ -119,58 +119,35 @@ def test_one_time_review_claim_and_quarter_badge_approval(client, make_salon, ma
         == 200
     )
 
-    # Customer claims once (pending) and cannot claim a second time at the same salon.
-    client.delete_cookie("lf_access")
+    # Customer sees direct Google review link on card; claiming a reward is strictly disabled (Google policy).
     c_hdr, _ = customer_headers(salon.id, name="Priya", email="priya@test.local")
     card = client.get("/api/customer/card", headers=c_hdr).get_json()
     assert card["google_review_url"] == review_url
     assert card["google_review_direct"] is True
-    assert card["google_review_status"] is None
 
     claim = client.post("/api/customer/reviews/claim", headers=c_hdr, json={"reviewer_name": "Priya G."})
-    assert claim.status_code == 201
-    review_id = claim.get_json()["id"]
-    assert claim.get_json()["status"] == "pending"
+    assert claim.status_code == 410 and claim.get_json()["code"] == "review_rewards_disabled"
 
-    dup = client.post("/api/customer/reviews/claim", headers=c_hdr, json={"reviewer_name": "Priya G."})
-    assert dup.status_code == 409
-
-    # Cross-salon owner cannot read or approve this review.
-    client.delete_cookie("lf_access")
+    # Cross-salon owner cannot read Salon A review click counts.
     other_hdr = bearer_headers("owner@other.test")
     assert client.get(f"/api/salons/{salon.id}/reviews", headers=other_hdr).status_code in (401, 403)
-    assert client.post(f"/api/salons/{salon.id}/reviews/{review_id}/approve", headers=other_hdr).status_code in (401, 403)
 
-    # Real owner approves genuine review -> awards +1 stamp (1/4 badge).
-    client.delete_cookie("lf_access")
-    owner_hdr = bearer_headers("owner@trend.test")
-    listing = client.get(f"/api/salons/{salon.id}/reviews", headers=owner_hdr).get_json()
-    assert len(listing["items"]) == 1
-    assert listing["items"][0]["reviewer_name"] == "Priya G."
+    # Voluntary click is recorded with zero stamps awarded.
+    clk = client.post("/api/customer/reviews/click", headers=c_hdr, json={})
+    assert clk.status_code == 201 and clk.get_json()["recorded"] is True
+    assert SalonGoogleReviewClick.query.filter_by(salon_id=salon.id).count() == 1
 
-    approved = client.post(f"/api/salons/{salon.id}/reviews/{review_id}/approve", headers=owner_hdr)
-    assert approved.status_code == 200
-    assert approved.get_json()["stamps_awarded"] == 1
+    owner_listing = client.get(f"/api/salons/{salon.id}/reviews", headers=owner_hdr).get_json()
+    assert owner_listing["incentives_enabled"] is False
+    assert owner_listing["click_count"] == 1
+    assert owner_listing["items"] == []
 
-    # Cannot approve twice.
-    assert client.post(f"/api/salons/{salon.id}/reviews/{review_id}/approve", headers=owner_hdr).status_code == 409
-
-    # Customer card now shows approved status and +1 stamp (25% = 1/4 toward Silver).
-    client.delete_cookie("lf_access")
     c_card = client.get("/api/customer/card", headers=c_hdr).get_json()
-    assert c_card["google_review_status"] == "approved"
-    assert c_card["google_review_stamps_awarded"] == 1
-    assert c_card["stamps"] == 1
-    assert c_card["lifetime_stamps"] == 1
-    assert c_card["badge_progress_pct"] == 25
-
-    ledger = StampLedger.query.filter_by(salon_id=salon.id, entry_type="adjustment").all()
-    assert len(ledger) == 1
-    assert ledger[0].delta == 1
-    assert ledger[0].metadata_json["badge_fraction"] == "1/4"
+    assert c_card["stamps"] == 0 and c_card["lifetime_stamps"] == 0
 
 
 def test_rejected_review_awards_zero_stamps_and_blocks_reclaim(client, make_salon, make_staff, bearer_headers, customer_headers):
+    import uuid
     from app.extensions import db
 
     salon, *_ = make_salon(name="Reject Studio")
@@ -184,18 +161,10 @@ def test_rejected_review_awards_zero_stamps_and_blocks_reclaim(client, make_salo
         json={"google_review_url": "https://g.page/r/RejectStudio/review"},
     )
 
-    client.delete_cookie("lf_access")
-    c_hdr, _ = customer_headers(salon.id, name="Fake Reviewer", email="fake@test.local")
-    claim = client.post("/api/customer/reviews/claim", headers=c_hdr, json={"reviewer_name": "Not Posted"})
-    review_id = claim.get_json()["id"]
+    c_hdr, _ = customer_headers(salon.id, name="Reviewer", email="reviewer@test.local")
+    assert client.post("/api/customer/reviews/claim", headers=c_hdr, json={"reviewer_name": "Test"}).status_code == 410
+    assert client.post(f"/api/salons/{salon.id}/reviews/{uuid.uuid4()}/approve", headers=owner_hdr).status_code == 410
+    assert client.post(f"/api/salons/{salon.id}/reviews/{uuid.uuid4()}/reject", headers=owner_hdr).status_code == 410
 
-    client.delete_cookie("lf_access")
-    owner_hdr = bearer_headers("owner@reject.test")
-    rej = client.post(f"/api/salons/{salon.id}/reviews/{review_id}/reject", headers=owner_hdr)
-    assert rej.status_code == 200
-    assert rej.get_json()["stamps_awarded"] == 0
-
-    assert client.post("/api/customer/reviews/claim", headers=c_hdr, json={"reviewer_name": "Retry"}).status_code == 409
     card = client.get("/api/customer/card", headers=c_hdr).get_json()
-    assert card["google_review_status"] == "rejected"
     assert card["stamps"] == 0

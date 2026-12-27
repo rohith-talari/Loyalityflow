@@ -88,7 +88,8 @@ def test_void_stamp_reverses_reward_badges_referral_and_logs_audit(
         json={"reason": "Invalid visit"},
     )
     assert b_void.status_code == 200 and b_void.get_json()["referral_reversed"] is True
-    assert ReferralAward.query.count() == 0
+    assert ReferralAward.query.filter_by(status="awarded").count() == 0
+    assert ReferralAward.query.one().status == "reversed"
     assert AuditLog.query.filter_by(event_type="referral.bonus_reversed").count() == 1
     db.session.refresh(alice_row)
     assert alice_row.lifetime_stamps == 7 and alice_row.stamps_balance == 7

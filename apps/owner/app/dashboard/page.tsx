@@ -42,23 +42,12 @@ type Checkin = {
   stamped_at: string;
 };
 
-type ReviewItem = {
-  id: string;
-  customer_name: string;
-  member_code: string;
-  reviewer_name: string;
-  status: "pending" | "approved" | "rejected";
-  stamps_awarded: number;
-  submitted_at: string;
-};
-
 export default function DashboardPage() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [salonId, setSalonId] = useState("");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [recent, setRecent] = useState<Checkin[]>([]);
-  const [reviews, setReviews] = useState<ReviewItem[]>([]);
-  const [reviewMsg, setReviewMsg] = useState("");
+  const [reviewClicks, setReviewClicks] = useState<number>(0);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -87,11 +76,11 @@ export default function DashboardPage() {
       const [ov, ci, rv] = await Promise.all([
         ownerFetch<Overview>(`/api/salons/${encodeURIComponent(salonId)}/overview`),
         ownerFetch<{ items: Checkin[] }>(`/api/salons/${encodeURIComponent(salonId)}/checkins`),
-        ownerFetch<{ items: ReviewItem[] }>(`/api/salons/${encodeURIComponent(salonId)}/reviews`).catch(() => ({ items: [] })),
+        ownerFetch<{ click_count?: number }>(`/api/salons/${encodeURIComponent(salonId)}/reviews`).catch(() => ({ click_count: 0 })),
       ]);
       setOverview(ov);
       setRecent(ci.items.slice(0, 5));
-      setReviews(rv.items || []);
+      setReviewClicks(rv.click_count || 0);
       setError("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -208,73 +197,18 @@ export default function DashboardPage() {
               Live check-in feed
             </Link>
           </div>
-          <div style={{ marginBottom: 16 }}>
+          <div className="grid-2" style={{ marginBottom: 16 }}>
             <Link href={`/rewards${q}`} className="button secondary lg">
-              Redeem / manage rewards ({overview.rewards.length})
+              Rewards ({overview.rewards.length})
+            </Link>
+            <Link href={`/referrals${q}`} className="button secondary lg">
+              Referrals
             </Link>
           </div>
-
-          {reviews.filter((r) => r.status === "pending").length > 0 && (
-            <section className="panel" aria-label="Pending Google reviews">
-              <h2 style={{ marginTop: 0 }}>Pending Google reviews</h2>
-              <p className="muted small" style={{ marginTop: 0 }}>
-                Check your Google Business Profile, then approve genuine reviews to award <strong>1/4 badge (+1 stamp)</strong>.
-              </p>
-              {reviewMsg && (
-                <p className="toast ok" role="status">
-                  {reviewMsg}
-                </p>
-              )}
-              {reviews
-                .filter((r) => r.status === "pending")
-                .map((r) => (
-                  <div className="item" key={r.id}>
-                    <div>
-                      <strong>{r.reviewer_name}</strong>{" "}
-                      <span className="muted small">({r.customer_name} • {r.member_code})</span>
-                      <div className="muted small">{formatLocalDateTime(r.submitted_at, overview.salon.timezone)}</div>
-                    </div>
-                    <div className="row" style={{ gap: 6 }}>
-                      <button
-                        type="button"
-                        className="button"
-                        onClick={async () => {
-                          try {
-                            await ownerFetch(
-                              `/api/salons/${encodeURIComponent(salonId)}/reviews/${encodeURIComponent(r.id)}/approve`,
-                              { body: {} }
-                            );
-                            setReviewMsg(`Approved ${r.reviewer_name} — awarded 1/4 badge (+1 stamp).`);
-                            await load();
-                          } catch (e) {
-                            setError((e as Error).message);
-                          }
-                        }}
-                      >
-                        Approve (+1/4 badge)
-                      </button>
-                      <button
-                        type="button"
-                        className="button danger"
-                        onClick={async () => {
-                          try {
-                            await ownerFetch(
-                              `/api/salons/${encodeURIComponent(salonId)}/reviews/${encodeURIComponent(r.id)}/reject`,
-                              { body: {} }
-                            );
-                            setReviewMsg(`Rejected review claim from ${r.reviewer_name}.`);
-                            await load();
-                          } catch (e) {
-                            setError((e as Error).message);
-                          }
-                        }}
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  </div>
-                ))}
-            </section>
+          {reviewClicks > 0 && (
+            <p className="muted small" style={{ margin: "-6px 0 12px" }}>
+              Google review button clicks: <strong>{reviewClicks}</strong> (clicks only — not verified reviews).
+            </p>
           )}
 
           <section className="panel">

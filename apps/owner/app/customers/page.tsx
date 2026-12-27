@@ -1,5 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
+import Link from "next/link";
 import { ApiError, generateIdempotencyKey, ownerFetch, ownerLoginUrl, setTabSessionSlot } from "../../lib/api";
 import { LoadingPanel, OwnerShell } from "../../lib/ui";
 
@@ -131,10 +132,17 @@ export default function CustomersPage() {
 
   return (
     <OwnerShell title="CUSTOMERS" salonId={salonId}>
-      <p className="eyebrow">Directory</p>
-      <h1 className="title">
-        Your <em>members.</em>
-      </h1>
+      <div className="row between" style={{ gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
+        <div>
+          <p className="eyebrow">Directory</p>
+          <h1 className="title" style={{ margin: 0 }}>
+            Your <em>members.</em>
+          </h1>
+        </div>
+        <Link href={salonId ? `/referrals?salonId=${encodeURIComponent(salonId)}` : "/referrals"} className="button secondary">
+          Referrals →
+        </Link>
+      </div>
 
       <form className="panel" onSubmit={verifyMemberId}>
         <label htmlFor="c-verify" style={{ marginBottom: 10 }}>

@@ -192,6 +192,7 @@ class CustomerProfile(db.Model):
     email_verified_at = db.Column(UTCDateTime(), nullable=True)
     privacy_version = db.Column(db.String(32), nullable=False, default="2026-01")
     referral_code = db.Column(db.String(16), nullable=False, unique=True)
+    referral_code_disabled = db.Column(db.Boolean, nullable=False, default=False)
     referred_by = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
     updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
@@ -306,6 +307,7 @@ class LoyaltyProgram(db.Model):
     stamps_required = db.Column(db.Integer, nullable=False, default=8)
     reward_name = db.Column(db.String(160), nullable=False, default="Free service")
     reward_validity_days = db.Column(db.Integer, nullable=False, default=30)
+    referrals_enabled = db.Column(db.Boolean, nullable=False, default=True)
     referral_bonus_stamps = db.Column(db.Integer, nullable=False, default=1)
     is_active = db.Column(db.Boolean, nullable=False, default=True)
     updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
@@ -405,11 +407,16 @@ class ReferralAward(db.Model):
     referred_customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, unique=True)
     source_visit_id = db.Column(GUID(), db.ForeignKey("visits.id"), nullable=False, unique=True)
     bonus_stamps = db.Column(db.Integer, nullable=False, default=1)
+    status = db.Column(db.String(16), nullable=False, default="awarded")
     awarded_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    reversed_at = db.Column(UTCDateTime(), nullable=True)
+    reversed_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
+    reversal_reason = db.Column(db.String(255), nullable=True)
 
     __table_args__ = (
         CheckConstraint("referrer_customer_id <> referred_customer_id", name="ck_referral_not_self"),
         CheckConstraint("bonus_stamps >= 1", name="ck_referral_bonus_pos"),
+        CheckConstraint("status IN ('awarded','reversed')", name="ck_referral_award_status"),
     )
 
 
@@ -617,3 +624,14 @@ class SalonUpdate(db.Model):
             name="ck_salon_updates_status",
         ),
     )
+
+
+class SalonGoogleReviewClick(db.Model):
+    """Records customer clicks on 'Review us on Google' only — never claims a review was posted or grants rewards."""
+
+    __tablename__ = "salon_google_review_clicks"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    visit_id = db.Column(GUID(), db.ForeignKey("visits.id", ondelete="SET NULL"), nullable=True)
+    clicked_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
