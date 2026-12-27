@@ -177,3 +177,65 @@ def rotate_qrs():
             click.echo(f"{salon.id} ({salon.timezone}) -> {row.local_date} [{row.status}]")
             count += 1
     click.echo(f"Ensured daily QR for {count} salon(s).")
+
+
+@cli_bp.cli.command("create-host-admin")
+@click.option("--email", prompt=True, help="Single host administrator login email.")
+@click.option("--password", prompt=True, hide_input=True, confirmation_prompt=True, help="Strong password (12+ characters).")
+def create_host_admin(email: str, password: str):
+    """Create the single host admin account (enforced singleton; refuses a second host login)."""
+    from sqlalchemy import text
+    from .models import HostAdmin, HostAdminAuditLog
+    import uuid as _uuid
+
+    norm = email.strip().lower()
+    if "@" not in norm or "." not in norm.split("@")[-1]:
+        raise click.ClickException("Enter a valid email address")
+    if len(password) < 12:
+        raise click.ClickException("Host admin password must be at least 12 characters")
+
+    pw_hash = hash_password(password)
+    if db.engine.dialect.name == "postgresql":
+        try:
+            db.session.execute(
+                text("SELECT lf_host_create_singleton(:email, :pwh)"),
+                {"email": norm, "pwh": pw_hash},
+            )
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            raise click.ClickException(f"Could not create host admin (already exists?): {exc}")
+    else:
+        if db.session.get(HostAdmin, "host") is not None:
+            raise click.ClickException("The single host admin account already exists.")
+        db.session.add(HostAdmin(id="host", email=norm, password_hash=pw_hash))
+        db.session.add(HostAdminAuditLog(id=_uuid.uuid4(), action="host.created_cli", metadata_json={"email": norm}))
+        db.session.commit()
+    click.echo(f"Host admin created for {norm}. Authenticator-app 2FA setup is required on first login.")
+
+
+@cli_bp.cli.command("reset-host-2fa")
+def reset_host_2fa():
+    """Emergency server-only command: clear host 2FA & revoke all host sessions so 2FA can be re-enrolled."""
+    from sqlalchemy import text
+    from .models import HostAdmin, HostAdminAuditLog, HostAdminRecoveryCode, HostAdminSession
+    import uuid as _uuid
+
+    now = utcnow()
+    if db.engine.dialect.name == "postgresql":
+        db.session.execute(text("SELECT lf_host_reset_2fa(:now)"), {"now": now})
+        db.session.commit()
+    else:
+        h = db.session.get(HostAdmin, "host")
+        if not h:
+            raise click.ClickException("No host admin account exists yet.")
+        h.totp_secret_enc = None
+        h.totp_enabled_at = None
+        h.last_totp_step = None
+        h.failed_attempts = 0
+        h.locked_until = None
+        HostAdminRecoveryCode.query.delete(synchronize_session=False)
+        HostAdminSession.query.filter_by(revoked_at=None).update({"revoked_at": now})
+        db.session.add(HostAdminAuditLog(id=_uuid.uuid4(), action="host.2fa_reset_cli", metadata_json={}))
+        db.session.commit()
+    click.echo("Host 2FA cleared and all active host sessions revoked. Re-enroll on next login.")

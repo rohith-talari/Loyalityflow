@@ -462,6 +462,10 @@ def _dispatch_salon_update_scoped(update_id, *, now_utc: datetime | None = None,
     salon = db.session.get(Salon, update.salon_id)
     if not salon or not salon.is_active:
         return {"queued": 0, "sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0}
+    from .subscriptions import is_salon_entitled_for_updates
+
+    if not is_salon_entitled_for_updates(salon.id, now=ref_now)[0]:
+        return {"queued": 0, "sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0, "paused": True}
 
     queued = 0
     rows = (
@@ -529,6 +533,10 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
         with tenant_context(sid):
             salon = db.session.get(Salon, sid)
             if not salon or not salon.is_active:
+                continue
+            from .subscriptions import is_salon_entitled_for_updates
+
+            if not is_salon_entitled_for_updates(salon.id, now=ref_now)[0]:
                 continue
             today = salon_today(salon, ref_now)
             winback_days = salon.winback_days or current_app.config["WINBACK_DAYS"]

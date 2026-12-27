@@ -631,6 +631,19 @@ def create_salon_update(salon_id):
     if not title or len(title) > 120 or not body or len(body) > 2000:
         return _fail("Enter a title (max 120 chars) and message (max 2000 chars).")
 
+    if send_email or send_sms:
+        from .subscriptions import is_salon_entitled_for_updates
+
+        updates_ok, sub_status = is_salon_entitled_for_updates(sid)
+        if not updates_ok:
+            return jsonify(
+                {
+                    "error": f"Email and SMS updates are paused while your salon plan is {sub_status}. Your data and customer cards are safe.",
+                    "code": "subscription_paused",
+                    "subscription_status": sub_status,
+                }
+            ), 403
+
     update = SalonUpdate(
         id=uuid.uuid4(),
         salon_id=sid,

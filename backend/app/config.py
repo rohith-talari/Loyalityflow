@@ -108,6 +108,22 @@ class Config:
     FRONTEND_ORIGINS = _origins(
         os.environ.get("FRONTEND_ORIGINS") or (_VERCEL_ORIGIN if _VERCEL_ORIGIN else "http://localhost:3000")
     )
+    HOST_ADMIN_ORIGIN = os.environ.get("HOST_ADMIN_ORIGIN", "").strip().rstrip("/")
+    if HOST_ADMIN_ORIGIN and HOST_ADMIN_ORIGIN not in FRONTEND_ORIGINS:
+        FRONTEND_ORIGINS = [*FRONTEND_ORIGINS, HOST_ADMIN_ORIGIN]
+
+    # Isolated Host Admin (single login, TOTP 2FA, short sessions)
+    HOST_ADMIN_JWT_AUDIENCE = os.environ.get("HOST_ADMIN_JWT_AUDIENCE", "loyaltyflow-host-admin")
+    HOST_ADMIN_ACCESS_TTL_SECONDS = _int("HOST_ADMIN_ACCESS_TTL_SECONDS", 900)  # 15 minutes
+    HOST_ADMIN_SESSION_TTL_SECONDS = _int("HOST_ADMIN_SESSION_TTL_SECONDS", 7200)  # 2 hours max
+    HOST_ADMIN_TOTP_KEY = os.environ.get("HOST_ADMIN_TOTP_KEY", "").strip()
+
+    # Subscriptions & Razorpay Orders API (owners only — never charged to customers)
+    PREMIUM_PRICE_PAISE = _int("PREMIUM_PRICE_PAISE", 49900)  # ₹499 default
+    PREMIUM_PERIOD_DAYS = _int("PREMIUM_PERIOD_DAYS", 30)
+    RAZORPAY_KEY_ID = os.environ.get("RAZORPAY_KEY_ID", "").strip()
+    RAZORPAY_KEY_SECRET = os.environ.get("RAZORPAY_KEY_SECRET", "").strip()
+    RAZORPAY_WEBHOOK_SECRET = os.environ.get("RAZORPAY_WEBHOOK_SECRET", "").strip()
 
     PENDING_SESSION_SECONDS = _int("PENDING_SESSION_SECONDS", 60)
     SALON_QR_TTL_MINUTES = _int(

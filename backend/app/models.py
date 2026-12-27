@@ -646,3 +646,142 @@ class SalonRegistryExport(db.Model):
     csv_content = db.Column(db.Text, nullable=False)
     row_count = db.Column(db.Integer, nullable=False, default=0)
     updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+
+# ---------- Host Admin (Singleton) & Salon Subscriptions (Billing: Owners Only) ----------
+
+class HostAdmin(db.Model):
+    """Singleton host administrator account enforced by CHECK (id = 'host'). No signup."""
+
+    __tablename__ = "host_admins"
+    id = db.Column(db.String(16), primary_key=True, default="host")
+    email = db.Column(db.String(255), nullable=False, unique=True)
+    password_hash = db.Column(db.String(255), nullable=False)
+    totp_secret_enc = db.Column(db.Text, nullable=True)
+    totp_enabled_at = db.Column(UTCDateTime(), nullable=True)
+    last_totp_step = db.Column(db.Integer, nullable=True)
+    failed_attempts = db.Column(db.Integer, nullable=False, default=0)
+    locked_until = db.Column(UTCDateTime(), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (CheckConstraint("id = 'host'", name="ck_host_admins_singleton"),)
+
+
+class HostAdminRecoveryCode(db.Model):
+    __tablename__ = "host_admin_recovery_codes"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    code_hash = db.Column(db.String(64), nullable=False, unique=True)
+    used_at = db.Column(UTCDateTime(), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class HostAdminSession(db.Model):
+    __tablename__ = "host_admin_sessions"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    jti = db.Column(db.String(64), nullable=False, unique=True)
+    refresh_hash = db.Column(db.String(64), nullable=False, unique=True)
+    expires_at = db.Column(UTCDateTime(), nullable=False, index=True)
+    revoked_at = db.Column(UTCDateTime(), nullable=True)
+    ip_hash = db.Column(db.String(64), nullable=True)
+    user_agent = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+
+class HostAdminAuditLog(db.Model):
+    """Append-only immutable audit log for host admin actions."""
+
+    __tablename__ = "host_admin_audit_logs"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    action = db.Column(db.String(80), nullable=False, index=True)
+    target_salon_id = db.Column(GUID(), nullable=True, index=True)
+    metadata_json = db.Column(JSONType(), nullable=False, default=dict)
+    ip_hash = db.Column(db.String(64), nullable=True)
+    user_agent = db.Column(db.String(255), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
+
+
+class RazorpayWebhookEvent(db.Model):
+    """Idempotency ledger for signed Razorpay webhooks (no card details stored)."""
+
+    __tablename__ = "razorpay_webhook_events"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    event_id = db.Column(db.String(120), nullable=False, unique=True)
+    event_type = db.Column(db.String(80), nullable=False)
+    status = db.Column(db.String(16), nullable=False, default="processing")
+    payload_summary_json = db.Column(JSONType(), nullable=False, default=dict)
+    received_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    processed_at = db.Column(UTCDateTime(), nullable=True)
+
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('processing','processed','ignored','failed')",
+            name="ck_rzp_webhook_status",
+        ),
+    )
+
+
+class SalonSubscription(db.Model):
+    """Per-salon subscription plan & status (billed strictly to salon owners, never customers)."""
+
+    __tablename__ = "salon_subscriptions"
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), primary_key=True)
+    plan = db.Column(db.String(16), nullable=False, default="free")
+    status = db.Column(db.String(16), nullable=False, default="free")
+    starts_at = db.Column(UTCDateTime(), nullable=True)
+    expires_at = db.Column(UTCDateTime(), nullable=True, index=True)
+    revoked_at = db.Column(UTCDateTime(), nullable=True)
+    revoke_reason = db.Column(db.String(300), nullable=True)
+    updated_by_host_at = db.Column(UTCDateTime(), nullable=True)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("plan IN ('free','premium')", name="ck_salon_sub_plan"),
+        CheckConstraint("status IN ('free','active','expired','revoked')", name="ck_salon_sub_status"),
+    )
+
+
+class SubscriptionPayment(db.Model):
+    """Server-priced Razorpay Orders & payment states (no card numbers, CVVs, or UPI IDs)."""
+
+    __tablename__ = "subscription_payments"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    razorpay_order_id = db.Column(db.String(80), nullable=False, unique=True)
+    razorpay_payment_id = db.Column(db.String(80), nullable=True, unique=True)
+    razorpay_refund_id = db.Column(db.String(80), nullable=True, unique=True)
+    amount_paise = db.Column(db.Integer, nullable=False)
+    currency = db.Column(db.String(8), nullable=False, default="INR")
+    period_days = db.Column(db.Integer, nullable=False, default=30)
+    status = db.Column(db.String(16), nullable=False, default="created")
+    needs_review = db.Column(db.Boolean, nullable=False, default=False)
+    error_code = db.Column(db.String(80), nullable=True)
+    captured_at = db.Column(UTCDateTime(), nullable=True)
+    refunded_at = db.Column(UTCDateTime(), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
+
+    __table_args__ = (
+        CheckConstraint("amount_paise > 0", name="ck_sub_pay_amount_pos"),
+        CheckConstraint("period_days >= 1", name="ck_sub_pay_period_pos"),
+        CheckConstraint("status IN ('created','captured','failed','refunded')", name="ck_sub_pay_status"),
+    )
+
+
+class SubscriptionEvent(db.Model):
+    """Append-only history of salon subscription state transitions."""
+
+    __tablename__ = "subscription_events"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    event_type = db.Column(db.String(40), nullable=False)
+    actor_type = db.Column(db.String(24), nullable=False)
+    reason = db.Column(db.String(300), nullable=True)
+    metadata_json = db.Column(JSONType(), nullable=False, default=dict)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
+
+
+for _imm_host in (HostAdminAuditLog, SubscriptionEvent):
+    @event.listens_for(_imm_host, "before_update")
+    @event.listens_for(_imm_host, "before_delete")
+    def _reject_host_mutation(_mapper, _connection, _target):
+        raise ImmutableRecordError("Append-only audit/subscription event records cannot be modified or deleted")

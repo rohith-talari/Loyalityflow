@@ -259,11 +259,18 @@ export default function SettingsPage() {
             Salon <em>settings.</em>
           </h1>
         </div>
-        {isAdmin && (
-          <Link href="/salons" className="button secondary">
-            ← All Salons
-          </Link>
-        )}
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          {isOwner && (
+            <Link href={salonId ? `/upgrade?salonId=${encodeURIComponent(salonId)}` : "/upgrade"} className="button secondary">
+              Plan &amp; billing →
+            </Link>
+          )}
+          {isAdmin && (
+            <Link href="/salons" className="button secondary">
+              ← All Salons
+            </Link>
+          )}
+        </div>
       </div>
 
       {notice && (

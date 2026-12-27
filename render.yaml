@@ -56,6 +56,16 @@ services:
       - { key: TWILIO_FROM_NUMBER, sync: false }
       - { key: SMS_WEBHOOK_URL, sync: false }
       - { key: SMS_WEBHOOK_TOKEN, sync: false }
+      # Isolated Host Admin (single login, 2FA) & Razorpay Subscriptions (owners only)
+      - { key: HOST_ADMIN_ORIGIN, sync: false }
+      - { key: HOST_ADMIN_TOTP_KEY, generateValue: true }
+      - { key: HOST_ADMIN_ACCESS_TTL_SECONDS, value: "900" }
+      - { key: HOST_ADMIN_SESSION_TTL_SECONDS, value: "7200" }
+      - { key: PREMIUM_PRICE_PAISE, value: "49900" }
+      - { key: PREMIUM_PERIOD_DAYS, value: "30" }
+      - { key: RAZORPAY_KEY_ID, sync: false }
+      - { key: RAZORPAY_KEY_SECRET, sync: false }
+      - { key: RAZORPAY_WEBHOOK_SECRET, sync: false }
       # Separate NOBYPASSRLS runtime role password (set MIGRATION_DATABASE_URL to owner DB URL;
       # set DATABASE_URL to loyalty_app connection string using APP_DB_PASSWORD).
       - { key: MIGRATION_DATABASE_URL, fromDatabase: { name: loyaltyflow-db, property: connectionString } }
@@ -83,3 +93,14 @@ services:
       - { key: API_PROXY_URL, sync: false }
       - { key: NEXT_PUBLIC_API_BASE_URL, value: "" }
       - { key: NEXT_PUBLIC_CUSTOMER_APP_URL, sync: false }
+
+  # Separate restricted Host Admin website (no links from customer/owner; robots blocked)
+  - type: web
+    name: loyaltyflow-admin
+    region: singapore
+    runtime: docker
+    rootDir: apps/admin
+    plan: free
+    envVars:
+      - { key: API_PROXY_URL, sync: false }
+      - { key: NEXT_PUBLIC_API_BASE_URL, value: "" }

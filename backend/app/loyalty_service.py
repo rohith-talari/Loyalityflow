@@ -528,6 +528,17 @@ def scan_to_stamp_atomic(
     if customer.salon_id != salon.id or not customer.is_active:
         raise LoyaltyError("Your account belongs to a different salon", 403, "salon_mismatch")
 
+    from .subscriptions import is_salon_entitled_for_stamps
+
+    stamps_ok, sub_status = is_salon_entitled_for_stamps(salon.id, now=now)
+    if not stamps_ok:
+        raise LoyaltyError(
+            "New stamps are temporarily paused for this salon. Your existing card, stamps, and badges are safe.",
+            403,
+            "subscription_paused",
+            {"subscription_status": sub_status},
+        )
+
     daily = validate_daily_token(salon, qr_token, now_utc=now)
     if not daily:
         raise LoyaltyError(
