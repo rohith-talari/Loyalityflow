@@ -69,6 +69,17 @@ def _qr_cache_key(salon_id, window_start_utc: datetime) -> str:
     return f"salon-qr:{salon_id}:{slot}"
 
 
+def _unique_qr_token() -> tuple[str, str]:
+    """Generate a CSPRNG QR token whose SHA-256 hash does not collide with any existing DailyQr row."""
+    for _ in range(10):
+        raw = new_token(32)
+        h = token_hash(raw)
+        exists = db.session.execute(select(DailyQr.id).where(DailyQr.token_hash == h).limit(1)).first()
+        if not exists:
+            return raw, h
+    raise RuntimeError("Could not generate a unique salon QR token")
+
+
 def ensure_daily_qr(
     salon: Salon,
     *,
@@ -108,8 +119,8 @@ def ensure_daily_qr(
                 db.session.commit()
             return row, cached
         # Redis cache loss: rotate current window secret rather than storing plaintext in SQL.
-        replacement = new_token(32)
-        row.token_hash = token_hash(replacement)
+        replacement, replacement_hash = _unique_qr_token()
+        row.token_hash = replacement_hash
         row.expires_at = expires_at
         row.rotated_at = now
         record_audit(
@@ -131,13 +142,13 @@ def ensure_daily_qr(
         redis_client.set(cache_key, replacement, ex=cache_ttl)
         return row, replacement
 
-    raw = new_token(32)
+    raw, raw_hash = _unique_qr_token()
     row = DailyQr(
         salon_id=salon.id,
         local_date=today,
         window_start=window_start,
         expires_at=expires_at,
-        token_hash=token_hash(raw),
+        token_hash=raw_hash,
         status="active",
         created_at=now,
     )

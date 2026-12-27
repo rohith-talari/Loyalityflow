@@ -1,6 +1,8 @@
 """Celery background tasks: timezone QR rotation, expiry sweeps, campaigns, service reminders & SMS/email updates."""
 import calendar
+import re
 import smtplib
+import threading
 import urllib.error
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage
@@ -63,16 +65,39 @@ def deliver_email(
     )
 
 
+_otp_error_local = threading.local()
+
+
+def _redact_secret(text: str | None) -> str:
+    if not text:
+        return "provider rejected the request"
+    cleaned = re.sub(r"xkeysib-[A-Za-z0-9\-_]+", "[REDACTED]", str(text))
+    cleaned = re.sub(r"(?i)(bearer|api[-_ ]?key)\s+[A-Za-z0-9\-_\.]+", r"\1 [REDACTED]", cleaned)
+    cleaned = " ".join(cleaned.split())
+    return cleaned[:180]
+
+
+def get_last_otp_error() -> tuple[str | None, str | None]:
+    """Return (code, redacted_message) for the most recent send_otp_email failure on this thread."""
+    return getattr(_otp_error_local, "last", (None, None))
+
+
 def send_otp_email(*, to: str, code: str, salon_name: str, purpose: str, ttl_minutes: int = 10) -> bool:
     """Send a transactional one-time code email (uses reserved OTP headroom in the shared provider quota)."""
+    _otp_error_local.last = (None, None)
     cfg = current_app.config
     provider = get_email_provider(cfg)
     if provider.name == "none":
+        _otp_error_local.last = ("email_unconfigured", "Email delivery is not configured on this server yet.")
         return False
 
-    allowed, _reason = reserve_email_quota("transactional", cfg)
+    allowed, reason = reserve_email_quota("transactional", cfg)
     if not allowed:
-        current_app.logger.error("otp_email_quota_exhausted", extra={"fields": {"purpose": purpose}})
+        _otp_error_local.last = ("quota_exhausted", "Daily email limit reached. Please try again later.")
+        current_app.logger.error(
+            "otp_email_quota_exhausted",
+            extra={"fields": {"purpose": purpose, "reason": reason}},
+        )
         return False
 
     verb = {
@@ -102,9 +127,11 @@ def send_otp_email(*, to: str, code: str, salon_name: str, purpose: str, ttl_min
     )
     if not res.ok:
         release_email_quota("transactional")
+        redacted = _redact_secret(res.error or f"{res.provider} rejected the email")
+        _otp_error_local.last = ("email_send_failed", redacted)
         current_app.logger.warning(
             "otp_email_send_failed",
-            extra={"fields": {"provider": res.provider, "error": res.error}},
+            extra={"fields": {"provider": res.provider, "error": redacted}},
         )
         return False
     return True

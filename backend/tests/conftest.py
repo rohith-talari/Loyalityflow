@@ -246,7 +246,15 @@ def customer_headers(app):
         with patch("app.customer_auth.send_otp_email", side_effect=lambda **kw: (codes.append(kw["code"]), True)[1]):
             r1 = c.post(
                 "/api/customer/auth/signup/request-code",
-                json={"salon_id": str(salon_id), "name": name, "email": email, "terms_accepted": True, **extra},
+                json={
+                    "salon_id": str(salon_id),
+                    "name": name,
+                    "email": email,
+                    "phone": "+919876543210",
+                    "birthday": "1996-05-15",
+                    "terms_accepted": True,
+                    **extra,
+                },
             )
             assert r1.status_code == 200, r1.get_json()
             r2 = c.post(

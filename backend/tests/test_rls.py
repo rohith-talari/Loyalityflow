@@ -255,6 +255,8 @@ def test_api_jobs_commit_survival_pool_reset_and_my_salons_under_nobypassrls(app
                 "salon_id": str(salon_a.id),
                 "name": "Maya",
                 "email": "maya@pool.test",
+                "phone": "+919876543212",
+                "birthday": "1997-08-20",
                 "marketing_ok": True,
                 "terms_accepted": True,
             },

@@ -195,6 +195,11 @@ export function friendlyAuthError(err: unknown): string {
         return "Please wait a minute before trying again.";
       case "email_unconfigured":
         return "Email isn't set up right now. Please ask the salon staff.";
+      case "quota_exhausted":
+      case "email_send_failed":
+      case "sms_unconfigured":
+      case "sms_send_failed":
+        return err.message;
       default:
         break;
     }

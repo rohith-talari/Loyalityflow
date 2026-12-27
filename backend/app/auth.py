@@ -772,6 +772,16 @@ def owner_password_forgot_request_code():
                 ttl_minutes=max(1, ttl // 60),
             )
             if not delivered:
+                from .tasks import get_last_otp_error
+
+                err_code, err_detail = get_last_otp_error()
+                if err_code == "quota_exhausted":
+                    return fail("Daily email limit reached. Please wait and try again later.", 429)
+                if err_code == "email_send_failed":
+                    return fail(
+                        f"Could not send reset email right now ({err_detail}). Please try again shortly.",
+                        502,
+                    )
                 return fail("Email delivery is not configured on this server yet.", 503)
 
     return jsonify(

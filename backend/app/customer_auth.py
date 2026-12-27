@@ -3,6 +3,7 @@ separate card/stamps/badges per salon, strictly isolated from staff/owner cookie
 
 Legacy customer rows are linked to a CustomerAccount ONLY after that email is verified by OTP code.
 """
+import json
 import uuid
 from datetime import date, datetime, timedelta, timezone
 import jwt
@@ -32,6 +33,7 @@ from .extensions import db
 from .loyalty_service import sync_customer_badges
 from .member_qr import generate_member_code, parse_member_qr_input
 from .models import (
+    AuditLog,
     ConsentRecord,
     Customer,
     CustomerAccount,
@@ -52,7 +54,8 @@ from .security import (
     otp_hash,
     token_hash,
 )
-from .tasks import send_otp_email
+from .sms import deliver_sms, normalize_phone, sms_provider_status
+from .tasks import get_last_otp_error, send_otp_email
 
 customer_auth = Blueprint("customer_auth", __name__, url_prefix="/api/customer/auth")
 
@@ -72,6 +75,71 @@ def _mask_email(email: str) -> str:
         return "***"
     keep = local[:1] if len(local) <= 2 else local[:2]
     return f"{keep}***@{domain}"
+
+
+def _mask_phone(phone: str | None) -> str:
+    digits = "".join(ch for ch in (phone or "") if ch.isdigit())
+    if len(digits) < 4:
+        return "***"
+    return f"***{digits[-4:]}"
+
+
+def _otp_delivery_failure():
+    err_code, err_detail = get_last_otp_error()
+    if err_code == "quota_exhausted":
+        return _fail("Daily email limit reached. Please wait and try again later.", 429, "quota_exhausted")
+    if err_code == "email_send_failed":
+        return _fail(
+            f"Could not send verification email right now ({err_detail}). Please try again or ask the salon staff.",
+            502,
+            "email_send_failed",
+        )
+    return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
+
+
+def validate_signup_phone(raw_phone: str | None) -> tuple[str | None, str | None]:
+    norm = normalize_phone(raw_phone)
+    if not norm:
+        return None, "Enter a valid phone number (10 to 15 digits, include country code if outside India)."
+    digits = "".join(ch for ch in norm if ch.isdigit())
+    if not (10 <= len(digits) <= 15):
+        return None, "Phone number must have 10 to 15 digits."
+    return norm, None
+
+
+def validate_birthday(raw_birthday) -> tuple[date | None, str | None]:
+    if raw_birthday in (None, ""):
+        return None, "Enter your date of birth so you can receive birthday rewards."
+    try:
+        dob = date.fromisoformat(str(raw_birthday).strip())
+    except (ValueError, TypeError):
+        return None, "Date of birth must be a valid date (YYYY-MM-DD)."
+    today = date.today()
+    if dob > today:
+        return None, "Date of birth cannot be in the future."
+    age = today.year - dob.year - ((today.month, today.day) < (dob.month, dob.day))
+    if age < 10 or age > 120:
+        return None, "Please enter a valid date of birth (age 10 to 120)."
+    return dob, None
+
+
+def is_phone_verified_for_customer(salon_id, customer_id, phone: str | None) -> bool:
+    norm = normalize_phone(phone)
+    if not norm:
+        return False
+    row = (
+        AuditLog.query.filter_by(
+            salon_id=salon_id,
+            entity_type="customer",
+            entity_id=customer_id,
+            event_type="customer.phone_verified",
+        )
+        .order_by(AuditLog.created_at.desc())
+        .first()
+    )
+    if not row or not isinstance(row.metadata_json, dict):
+        return False
+    return normalize_phone(row.metadata_json.get("phone")) == norm
 
 
 def _get_active_salon(salon_id) -> Salon | None:
@@ -349,6 +417,7 @@ def current_customer(*, enforce_csrf: bool = True) -> Customer | None:
 def _customer_summary(customer: Customer) -> dict:
     profile = db.session.get(CustomerProfile, customer.id)
     salon = db.session.get(Salon, customer.salon_id)
+    phone = profile.phone if profile else None
     return {
         "id": str(customer.id),
         "account_id": str(customer.account_id) if customer.account_id else None,
@@ -356,7 +425,9 @@ def _customer_summary(customer: Customer) -> dict:
         "name": customer.display_name,
         "email": profile.email if profile else None,
         "email_verified": bool(profile and profile.email_verified_at),
-        "phone": profile.phone if profile else None,
+        "phone": phone,
+        "phone_verified": is_phone_verified_for_customer(customer.salon_id, customer.id, phone),
+        "sms_verification_available": bool(sms_provider_status()["configured"]),
         "birthday": profile.birthday.isoformat() if (profile and profile.birthday) else None,
         "stamps": customer.stamps_balance,
         "lifetime_stamps": customer.lifetime_stamps,
@@ -633,23 +704,25 @@ def signup_request_code():
 
     name = str(data.get("name", "")).strip()
     email = str(data.get("email", "")).strip().lower()
-    phone = str(data.get("phone") or "").strip()[:32] or None
+    raw_phone = str(data.get("phone") or "").strip()[:32]
     ref_code = str(data.get("ref") or "").strip().upper()[:16] or None
     marketing_ok = data.get("marketing_ok") is True
-    sms_ok = data.get("sms_ok") is True and bool(phone)
     terms_accepted = data.get("terms_accepted") is True
 
     if not name or len(name) > 160 or "@" not in email or "." not in email.split("@")[-1] or len(email) > 255:
         return _fail("Enter your name and a valid email address")
+    if not raw_phone:
+        return _fail("Enter your phone number to create your loyalty card.")
+    phone, phone_err = validate_signup_phone(raw_phone)
+    if phone_err:
+        return _fail(phone_err)
+    birthday, bday_err = validate_birthday(data.get("birthday"))
+    if bday_err:
+        return _fail(bday_err)
     if not terms_accepted:
         return _fail("Please accept the loyalty terms and privacy policy to continue")
 
-    birthday = None
-    if data.get("birthday"):
-        try:
-            birthday = date.fromisoformat(str(data["birthday"]))
-        except (ValueError, TypeError):
-            return _fail("Birthday must be a valid date (YYYY-MM-DD)")
+    sms_ok = data.get("sms_ok") is True and bool(phone)
 
     if CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first():
         return _fail("This email already has a card at this salon. Use Log in instead.", 409, "email_exists")
@@ -671,7 +744,7 @@ def signup_request_code():
         pending_terms_accepted=True,
     )
     if not delivered:
-        return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
+        return _otp_delivery_failure()
     return jsonify(
         {
             "status": "code_sent",
@@ -714,7 +787,7 @@ def login_request_code():
                 claim_customer_id=cust_id,
             )
             if not delivered:
-                return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
+                return _otp_delivery_failure()
     else:
         allowed, msg, status = _enforce_otp_request_limits("global", email)
         if not allowed:
@@ -744,7 +817,7 @@ def login_request_code():
                 ttl_minutes=max(1, ttl // 60),
             )
             if not delivered:
-                return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
+                return _otp_delivery_failure()
 
     # Always return generic success to prevent email enumeration.
     return jsonify(
@@ -796,7 +869,7 @@ def claim_request_code():
         claim_customer_id=customer.id,
     )
     if not delivered:
-        return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
+        return _otp_delivery_failure()
     return jsonify(
         {
             "status": "code_sent",
@@ -1198,3 +1271,157 @@ def me():
             path="/",
         )
     return resp
+
+
+@customer_auth.post("/phone/request-code")
+@rate_limit(15, 900, prefix="cust_phone_otp_req_ip")
+def phone_request_code():
+    """Send a 6-digit SMS verification code to the logged-in customer's phone number."""
+    customer = current_customer()
+    if not customer:
+        err_msg = getattr(g, "customer_auth_error", None)
+        if err_msg and "CSRF" in err_msg:
+            return _fail(err_msg, 403, "csrf_failed")
+        return _fail(err_msg or "Authentication required", 401, "unauthorized")
+
+    profile = db.session.get(CustomerProfile, customer.id)
+    salon = db.session.get(Salon, customer.salon_id)
+    if not profile or not salon:
+        return _fail("Customer profile not found", 404)
+
+    if not sms_provider_status()["configured"]:
+        return _fail(
+            "SMS verification isn't active on this server yet. Your stamp card still works with your verified email.",
+            503,
+            "sms_unconfigured",
+        )
+
+    data = request.get_json(silent=True) or {}
+    raw_phone = str(data.get("phone") or profile.phone or "").strip()[:32]
+    if not raw_phone:
+        return _fail("Save a phone number first before verifying it.")
+    phone, phone_err = validate_signup_phone(raw_phone)
+    if phone_err:
+        return _fail(phone_err)
+
+    if profile.phone != phone:
+        profile.phone = phone
+        db.session.commit()
+
+    redis_client = current_app.extensions["redis"]
+    resend_secs = current_app.config["CUSTOMER_OTP_RESEND_SECONDS"]
+    resend_key = f"phone_otp_resend:{customer.id}"
+    if redis_client.get(resend_key):
+        return _fail(f"Please wait {resend_secs} seconds before requesting another SMS code.", 429, "rate_limited")
+    ok, _, _ = check_rate_limit(f"phone_otp_req:{customer.id}", limit=5, window_seconds=900)
+    if not ok:
+        return _fail("Too many SMS code requests. Try again in 15 minutes.", 429, "rate_limited")
+
+    ttl = current_app.config["CUSTOMER_OTP_TTL_SECONDS"]
+    code = new_otp_code(6)
+    otp_key = f"phone_otp:{customer.id}"
+    redis_client.set(
+        otp_key,
+        json.dumps({"hash": otp_hash(code, current_app.config["SECRET_KEY"]), "phone": phone, "attempts": 0}),
+        ex=ttl,
+    )
+    redis_client.set(resend_key, "1", ex=resend_secs)
+
+    try:
+        sent = deliver_sms(
+            to=phone,
+            text=f"Your verification code is {code}. Expires in {max(1, ttl // 60)} minutes.",
+            salon_name=salon.name,
+            include_opt_out=False,
+        )
+    except Exception as exc:
+        current_app.logger.warning("phone_otp_sms_failed", extra={"fields": {"error": str(exc)[:160]}})
+        sent = False
+
+    if not sent:
+        redis_client.delete(otp_key)
+        redis_client.delete(resend_key)
+        return _fail("Could not send the SMS verification code right now. Please try again later.", 502, "sms_send_failed")
+
+    record_audit(
+        "customer.phone_otp_requested",
+        salon_id=customer.salon_id,
+        actor_type="customer",
+        entity_type="customer",
+        entity_id=customer.id,
+        metadata={"phone_masked": _mask_phone(phone)},
+    )
+    db.session.commit()
+    return jsonify(
+        {
+            "status": "code_sent",
+            "phone_masked": _mask_phone(phone),
+            "expires_in_seconds": ttl,
+            "resend_after_seconds": resend_secs,
+        }
+    )
+
+
+@customer_auth.post("/phone/verify-code")
+@rate_limit(30, 900, prefix="cust_phone_otp_ver_ip")
+def phone_verify_code():
+    """Verify the 6-digit SMS OTP code and record immutable customer.phone_verified audit event."""
+    customer = current_customer()
+    if not customer:
+        err_msg = getattr(g, "customer_auth_error", None)
+        if err_msg and "CSRF" in err_msg:
+            return _fail(err_msg, 403, "csrf_failed")
+        return _fail(err_msg or "Authentication required", 401, "unauthorized")
+
+    data = request.get_json(silent=True) or {}
+    code = str(data.get("code", "")).strip()
+    if not code.isdigit() or len(code) != 6:
+        return _fail("Enter the 6-digit verification code sent to your phone.")
+
+    redis_client = current_app.extensions["redis"]
+    otp_key = f"phone_otp:{customer.id}"
+    raw_state = redis_client.get(otp_key)
+    if not raw_state:
+        return _fail("Code expired or not found. Please request a new SMS code.", 401, "code_expired")
+
+    try:
+        state = json.loads(raw_state)
+    except (TypeError, ValueError):
+        redis_client.delete(otp_key)
+        return _fail("Code expired or not found. Please request a new SMS code.", 401, "code_expired")
+
+    max_attempts = current_app.config["CUSTOMER_OTP_MAX_ATTEMPTS"]
+    attempts = int(state.get("attempts", 0))
+    if attempts >= max_attempts:
+        redis_client.delete(otp_key)
+        return _fail("Too many incorrect attempts. Please request a new SMS code.", 429, "code_locked")
+
+    expected = otp_hash(code, current_app.config["SECRET_KEY"])
+    if not constant_time_equal(str(state.get("hash", "")), expected):
+        attempts += 1
+        if attempts >= max_attempts:
+            redis_client.delete(otp_key)
+            return _fail("Too many incorrect attempts. Please request a new SMS code.", 429, "code_locked")
+        state["attempts"] = attempts
+        ttl_rem = redis_client.ttl(otp_key)
+        redis_client.set(otp_key, json.dumps(state), ex=ttl_rem if ttl_rem and ttl_rem > 0 else 300)
+        remaining = max_attempts - attempts
+        return _fail(f"Incorrect code. {remaining} attempt{'s' if remaining != 1 else ''} remaining.", 401, "invalid_code")
+
+    profile = db.session.get(CustomerProfile, customer.id)
+    verified_phone = normalize_phone(state.get("phone"))
+    if not profile or not verified_phone or normalize_phone(profile.phone) != verified_phone:
+        redis_client.delete(otp_key)
+        return _fail("Your phone number changed. Request a new verification code.", 409, "phone_changed")
+
+    redis_client.delete(otp_key)
+    record_audit(
+        "customer.phone_verified",
+        salon_id=customer.salon_id,
+        actor_type="customer",
+        entity_type="customer",
+        entity_id=customer.id,
+        metadata={"phone": verified_phone, "phone_masked": _mask_phone(verified_phone)},
+    )
+    db.session.commit()
+    return jsonify({"status": "verified", "phone": verified_phone, "phone_verified": True})

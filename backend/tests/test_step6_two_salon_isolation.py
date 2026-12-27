@@ -99,7 +99,15 @@ def test_two_salons_two_customers_full_api_and_sql_isolation_under_nobypassrls(a
     with patch("app.customer_auth.send_otp_email", side_effect=lambda **kw: (codes.append(kw["code"]), True)[1]):
         assert c1.post(
             "/api/customer/auth/signup/request-code",
-            json={"salon_id": str(salon_a.id), "name": "Cust One", "email": "cust1@iso.test", "marketing_ok": True, "terms_accepted": True},
+            json={
+                "salon_id": str(salon_a.id),
+                "name": "Cust One",
+                "email": "cust1@iso.test",
+                "phone": "+919876543215",
+                "birthday": "1996-01-15",
+                "marketing_ok": True,
+                "terms_accepted": True,
+            },
         ).status_code == 200
         v1 = c1.post(
             "/api/customer/auth/verify-code",
@@ -108,7 +116,15 @@ def test_two_salons_two_customers_full_api_and_sql_isolation_under_nobypassrls(a
         codes.clear()
         assert c2.post(
             "/api/customer/auth/signup/request-code",
-            json={"salon_id": str(salon_b.id), "name": "Cust Two", "email": "cust2@iso.test", "marketing_ok": True, "terms_accepted": True},
+            json={
+                "salon_id": str(salon_b.id),
+                "name": "Cust Two",
+                "email": "cust2@iso.test",
+                "phone": "+919876543216",
+                "birthday": "1998-04-22",
+                "marketing_ok": True,
+                "terms_accepted": True,
+            },
         ).status_code == 200
         v2 = c2.post(
             "/api/customer/auth/verify-code",

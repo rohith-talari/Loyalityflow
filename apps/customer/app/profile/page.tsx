@@ -14,6 +14,8 @@ type ProfileData = {
   email: string | null;
   email_verified: boolean;
   phone: string | null;
+  phone_verified?: boolean;
+  sms_verification_available?: boolean;
   birthday: string | null;
   marketing_ok: boolean;
   sms_ok: boolean;
@@ -30,6 +32,9 @@ export default function ProfilePage() {
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [phoneCodeSent, setPhoneCodeSent] = useState(false);
+  const [phoneCode, setPhoneCode] = useState("");
+  const [phoneMasked, setPhoneMasked] = useState("");
 
   const load = useCallback(async () => {
     try {
@@ -68,6 +73,46 @@ export default function ProfilePage() {
         },
       });
       setNotice("Profile saved.");
+      setPhoneCodeSent(false);
+      setPhoneCode("");
+      await load();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function requestPhoneOtp() {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await customerFetch<{ phone_masked: string }>("/api/customer/auth/phone/request-code", {
+        body: { phone: phone.trim() || undefined },
+      });
+      setPhoneMasked(res.phone_masked);
+      setPhoneCodeSent(true);
+      setNotice(`We texted a 6-digit code to ${res.phone_masked}.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function verifyPhoneOtp(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await customerFetch("/api/customer/auth/phone/verify-code", {
+        body: { code: phoneCode.trim() },
+      });
+      setPhoneCodeSent(false);
+      setPhoneCode("");
+      setNotice("Phone number verified.");
       await load();
     } catch (err) {
       setError((err as Error).message);
@@ -158,9 +203,14 @@ export default function ProfilePage() {
       {profile && (
         <>
           <form className="panel" onSubmit={save}>
-            <div className="row between" style={{ marginBottom: 12 }}>
+            <div className="row between" style={{ marginBottom: 12, flexWrap: "wrap", gap: 6 }}>
               <span className="pill mono">{profile.member_code}</span>
-              <span className="pill ok">{profile.email_verified ? "Email verified" : "Unverified"}</span>
+              <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+                <span className="pill ok">{profile.email_verified ? "Email verified" : "Email unverified"}</span>
+                <span className={profile.phone_verified ? "pill ok" : "pill"}>
+                  {profile.phone_verified ? "Phone verified" : "Phone unverified"}
+                </span>
+              </div>
             </div>
             <p className="small muted" style={{ marginTop: 0 }}>
               {profile.email}
@@ -174,7 +224,7 @@ export default function ProfilePage() {
               <input id="p-phone" className="field" type="tel" value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="+91 98765 43210" />
             </label>
             <label htmlFor="p-bday">
-              Birthday (optional)
+              Date of birth (for birthday rewards)
               <input
                 id="p-bday"
                 className="field"
@@ -206,6 +256,72 @@ export default function ProfilePage() {
               Save profile
             </button>
           </form>
+
+          <section className="panel">
+            <h3 style={{ marginTop: 0 }}>Phone verification</h3>
+            {profile.phone_verified ? (
+              <p className="small muted" style={{ marginBottom: 0 }}>
+                Your phone number ({profile.phone}) is verified.
+              </p>
+            ) : !profile.phone ? (
+              <p className="small muted" style={{ marginBottom: 0 }}>
+                Add and save your phone number above to verify it.
+              </p>
+            ) : !profile.sms_verification_available ? (
+              <p className="small muted" style={{ marginBottom: 0 }}>
+                SMS verification activates once SMS keys (Twilio or a webhook) are configured on the server. Your
+                stamp card still works with your verified email.
+              </p>
+            ) : !phoneCodeSent ? (
+              <div className="item">
+                <div>
+                  <strong>{profile.phone}</strong>
+                  <div className="muted small">Verify via 6-digit SMS code</div>
+                </div>
+                <button type="button" className="button secondary" disabled={busy} onClick={requestPhoneOtp}>
+                  Send SMS code
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={verifyPhoneOtp}>
+                <p className="small muted" style={{ marginTop: 0 }}>
+                  Enter the 6-digit code sent to <strong>{phoneMasked}</strong>.
+                </p>
+                <label htmlFor="p-phone-code">
+                  SMS code
+                  <input
+                    id="p-phone-code"
+                    className="field mono"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    pattern="[0-9]{6}"
+                    maxLength={6}
+                    value={phoneCode}
+                    onChange={(e) => setPhoneCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    placeholder="123456"
+                    required
+                    style={{ fontSize: 22, letterSpacing: "0.22em", textAlign: "center" }}
+                  />
+                </label>
+                <div className="row" style={{ gap: 8 }}>
+                  <button className="button" disabled={busy || phoneCode.length !== 6} style={{ flex: 1 }}>
+                    Verify phone
+                  </button>
+                  <button
+                    type="button"
+                    className="button secondary"
+                    disabled={busy}
+                    onClick={() => {
+                      setPhoneCodeSent(false);
+                      setPhoneCode("");
+                    }}
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </form>
+            )}
+          </section>
 
           <section className="panel">
             <h3 style={{ marginTop: 0 }}>Reminders &amp; salon updates</h3>

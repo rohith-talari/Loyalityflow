@@ -229,6 +229,9 @@ def card():
         member_code=customer.member_code,
         token=raw_token,
     )
+    from .google_review import resolve_customer_review_info
+
+    review_info = resolve_customer_review_info(salon, customer_id=customer.id)
 
     return jsonify(
         {
@@ -877,8 +880,10 @@ def customer_card_me():
         .limit(25)
         .all()
     )
+    from .customer_auth import is_phone_verified_for_customer
     from .google_review import resolve_customer_review_info
     from .models import SalonService, SalonUpdate
+    from .sms import sms_provider_status
 
     review_info = resolve_customer_review_info(salon, customer_id=customer.id)
 
@@ -909,6 +914,12 @@ def customer_card_me():
             "email": profile.email if profile else None,
             "email_verified": bool(profile and profile.email_verified_at),
             "phone": profile.phone if profile else None,
+            "phone_verified": is_phone_verified_for_customer(
+                customer.salon_id,
+                customer.id,
+                profile.phone if profile else None,
+            ),
+            "sms_verification_available": bool(sms_provider_status()["configured"]),
             "birthday": profile.birthday.isoformat() if (profile and profile.birthday) else None,
             "stamps": customer.stamps_balance,
             "lifetime_stamps": customer.lifetime_stamps,
@@ -1138,16 +1149,27 @@ def customer_profile_update():
             return error("Name must be 1-160 characters")
         customer.display_name = name
     if "phone" in data:
-        profile.phone = str(data["phone"] or "").strip()[:32] or None
+        raw_phone = str(data["phone"] or "").strip()[:32]
+        if not raw_phone:
+            profile.phone = None
+        else:
+            from .customer_auth import validate_signup_phone
+
+            norm_phone, phone_err = validate_signup_phone(raw_phone)
+            if phone_err:
+                return error(phone_err)
+            profile.phone = norm_phone
     if "birthday" in data:
         raw_b = data["birthday"]
         if raw_b in (None, ""):
             profile.birthday = None
         else:
-            try:
-                profile.birthday = date.fromisoformat(str(raw_b))
-            except (ValueError, TypeError):
-                return error("Birthday must be YYYY-MM-DD")
+            from .customer_auth import validate_birthday
+
+            dob, bday_err = validate_birthday(raw_b)
+            if bday_err:
+                return error(bday_err)
+            profile.birthday = dob
     if "preferred_service_id" in data:
         raw_sid = data["preferred_service_id"]
         if raw_sid in (None, ""):
@@ -1164,10 +1186,13 @@ def customer_profile_update():
                 return error("Selected service not found", 404)
             profile.preferred_service_id = svc.id
     db.session.commit()
+    from .customer_auth import is_phone_verified_for_customer
+
     return jsonify(
         {
             "name": customer.display_name,
             "phone": profile.phone,
+            "phone_verified": is_phone_verified_for_customer(customer.salon_id, customer.id, profile.phone),
             "birthday": profile.birthday.isoformat() if profile.birthday else None,
             "preferred_service_id": str(profile.preferred_service_id) if profile.preferred_service_id else None,
         }

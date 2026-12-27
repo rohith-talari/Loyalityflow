@@ -29,6 +29,7 @@ export default function JoinPage() {
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
   const [birthday, setBirthday] = useState("");
+  const [todayIso, setTodayIso] = useState("");
   const [refCode, setRefCode] = useState("");
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [termsAccepted, setTermsAccepted] = useState(false);
@@ -42,6 +43,7 @@ export default function JoinPage() {
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
+    setTodayIso(new Date().toISOString().slice(0, 10));
     const q = new URLSearchParams(window.location.search);
     const saved = readPendingScan();
     const explicitSalon = q.get("salon") || q.get("salonId") || saved?.salonId || "";
@@ -81,8 +83,26 @@ export default function JoinPage() {
   if (qrToken) loginParams.set("token", qrToken);
   const loginHref = loginParams.toString() ? `/login?${loginParams.toString()}` : "/login";
 
+  const phoneDigits = phone.replace(/\D/g, "").length;
+  const formReady =
+    Boolean(salonId) &&
+    name.trim().length > 0 &&
+    email.trim().includes("@") &&
+    phoneDigits >= 10 &&
+    phoneDigits <= 15 &&
+    Boolean(birthday) &&
+    termsAccepted;
+
   async function requestCode(e: FormEvent) {
     e.preventDefault();
+    if (phoneDigits < 10 || phoneDigits > 15) {
+      setError("Enter a valid phone number (10 to 15 digits, include country code if outside India).");
+      return;
+    }
+    if (!birthday) {
+      setError("Enter your date of birth so you can receive birthday rewards.");
+      return;
+    }
     setBusy(true);
     setError("");
     setNotice("");
@@ -91,10 +111,10 @@ export default function JoinPage() {
         skipRefresh: true,
         body: {
           salon_id: salonId,
-          name,
-          email,
-          phone: phone.trim() || undefined,
-          birthday: birthday || undefined,
+          name: name.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          birthday,
           ref: refCode.trim() || undefined,
           terms_accepted: termsAccepted,
           marketing_ok: marketingOk,
@@ -190,7 +210,7 @@ export default function JoinPage() {
             />
           </label>
           <label htmlFor="j-email">
-            Email
+            Email (we send your verification code here)
             <input
               id="j-email"
               className="field"
@@ -201,6 +221,38 @@ export default function JoinPage() {
               required
               autoComplete="email"
               placeholder="alex@example.com"
+            />
+          </label>
+          <label htmlFor="j-phone">
+            Phone number
+            <input
+              id="j-phone"
+              className="field"
+              type="tel"
+              value={phone}
+              onChange={(e) => {
+                setPhone(e.target.value);
+                if (!e.target.value.trim()) setSmsOk(false);
+              }}
+              maxLength={32}
+              required
+              autoComplete="tel"
+              placeholder="+91 98765 43210"
+            />
+          </label>
+          <p className="muted small" style={{ marginTop: -6, marginBottom: 12 }}>
+            Include country code if outside India. You can verify your phone by SMS on your profile after joining.
+          </p>
+          <label htmlFor="j-bday">
+            Date of birth (for birthday rewards)
+            <input
+              id="j-bday"
+              className="field"
+              type="date"
+              value={birthday}
+              max={todayIso || undefined}
+              onChange={(e) => setBirthday(e.target.value)}
+              required
             />
           </label>
 
@@ -217,48 +269,22 @@ export default function JoinPage() {
             <input type="checkbox" checked={marketingOk} onChange={(e) => setMarketingOk(e.target.checked)} />
             <span>Email me haircut reminders &amp; salon updates (optional).</span>
           </label>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={smsOk}
+              disabled={phoneDigits < 10}
+              onChange={(e) => setSmsOk(e.target.checked)}
+            />
+            <span>Text me haircut reminders &amp; salon updates (optional).</span>
+          </label>
 
           <details
             className="details-optional"
             open={detailsOpen}
             onToggle={(e) => setDetailsOpen((e.currentTarget as HTMLDetailsElement).open)}
           >
-            <summary>+ Add phone for SMS reminders, birthday or referral</summary>
-            <label htmlFor="j-phone">
-              Phone (for SMS reminders)
-              <input
-                id="j-phone"
-                className="field"
-                type="tel"
-                value={phone}
-                onChange={(e) => {
-                  setPhone(e.target.value);
-                  if (!e.target.value.trim()) setSmsOk(false);
-                }}
-                maxLength={32}
-                autoComplete="tel"
-                placeholder="+91 98765 43210"
-              />
-            </label>
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={smsOk}
-                disabled={!phone.trim()}
-                onChange={(e) => setSmsOk(e.target.checked)}
-              />
-              <span>Text me haircut reminders &amp; salon updates (SMS).</span>
-            </label>
-            <label htmlFor="j-bday">
-              Birthday
-              <input
-                id="j-bday"
-                className="field"
-                type="date"
-                value={birthday}
-                onChange={(e) => setBirthday(e.target.value)}
-              />
-            </label>
+            <summary>+ Have a referral code?</summary>
             <label htmlFor="j-ref">
               Referral code
               <input
@@ -266,17 +292,17 @@ export default function JoinPage() {
                 className="field mono"
                 value={refCode}
                 onChange={(e) => {
-                const next = e.target.value.toUpperCase();
-                setRefCode(next);
-                if (salonId && next.trim()) savePendingRef(salonId, next);
-              }}
+                  const next = e.target.value.toUpperCase();
+                  setRefCode(next);
+                  if (salonId && next.trim()) savePendingRef(salonId, next);
+                }}
                 maxLength={16}
                 placeholder="ABCD1234"
               />
             </label>
           </details>
 
-          <button className="button lg" disabled={busy || !salonId || !termsAccepted}>
+          <button className="button lg" disabled={busy || !formReady}>
             {busy ? "Sending code…" : "Send 6-digit code"}
           </button>
 
@@ -290,7 +316,8 @@ export default function JoinPage() {
       ) : (
         <form className="panel" onSubmit={verifyCode}>
           <p className="small muted" style={{ marginTop: 0 }}>
-            Enter the code sent to <strong>{maskedEmail}</strong>.
+            Enter the code sent to <strong>{maskedEmail}</strong>. Check your Spam or Promotions folder if it does not
+            arrive within 1 minute, or go back to double-check your email.
           </p>
           <label htmlFor="j-code">
             6-digit code

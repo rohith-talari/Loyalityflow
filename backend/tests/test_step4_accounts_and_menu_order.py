@@ -66,7 +66,14 @@ def test_one_email_multiple_salons_separate_cards_and_my_salons_isolation(app, c
     with patch("app.customer_auth.send_otp_email", side_effect=lambda **kw: (codes.append(kw["code"]), True)[1]):
         assert c1.post(
             "/api/customer/auth/signup/request-code",
-            json={"salon_id": str(salon_a.id), "name": "Priya", "email": "priya@multi.test", "terms_accepted": True},
+            json={
+                "salon_id": str(salon_a.id),
+                "name": "Priya",
+                "email": "priya@multi.test",
+                "phone": "+919876543213",
+                "birthday": "1994-11-02",
+                "terms_accepted": True,
+            },
         ).status_code == 200
         v_a = c1.post(
             "/api/customer/auth/verify-code",
@@ -116,7 +123,14 @@ def test_one_email_multiple_salons_separate_cards_and_my_salons_isolation(app, c
     with patch("app.customer_auth.send_otp_email", side_effect=lambda **kw: (codes.append(kw["code"]), True)[1]):
         assert c2.post(
             "/api/customer/auth/signup/request-code",
-            json={"salon_id": str(salon_c.id), "name": "Ravi", "email": "ravi@secret.test", "terms_accepted": True},
+            json={
+                "salon_id": str(salon_c.id),
+                "name": "Ravi",
+                "email": "ravi@secret.test",
+                "phone": "+919876543214",
+                "birthday": "1993-07-09",
+                "terms_accepted": True,
+            },
         ).status_code == 200
         v_c = c2.post(
             "/api/customer/auth/verify-code",

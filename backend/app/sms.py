@@ -34,15 +34,15 @@ def normalize_phone(phone: str | None) -> str | None:
     return cleaned if cleaned.startswith("+") else f"+{digits}"
 
 
-def deliver_sms(*, to: str, text: str, salon_name: str | None = None) -> bool:
-    """Deliver a marketing/reminder SMS via Twilio, generic HTTPS webhook, or dev log."""
+def deliver_sms(*, to: str, text: str, salon_name: str | None = None, include_opt_out: bool = True) -> bool:
+    """Deliver a marketing/reminder or transactional OTP SMS via Twilio, webhook, or dev log."""
     phone = normalize_phone(to)
     if not phone:
         return False
 
     cfg = current_app.config
     body = text.strip()
-    if "STOP" not in body.upper():
+    if include_opt_out and "STOP" not in body.upper():
         body = f"{body} Reply STOP to opt out."
     if salon_name and not body.startswith(salon_name):
         body = f"{salon_name}: {body}"

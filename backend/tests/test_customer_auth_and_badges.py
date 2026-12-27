@@ -19,6 +19,8 @@ def test_customer_otp_signup_session_csrf_refresh_and_badge(app, client, make_sa
                 "salon_id": str(salon.id),
                 "name": "Meera",
                 "email": "meera@example.com",
+                "phone": "+919876543210",
+                "birthday": "1996-05-15",
                 "marketing_ok": True,
                 "terms_accepted": True,
             },
@@ -36,6 +38,8 @@ def test_customer_otp_signup_session_csrf_refresh_and_badge(app, client, make_sa
                 "salon_id": str(salon.id),
                 "name": "Meera",
                 "email": "meera@example.com",
+                "phone": "+919876543210",
+                "birthday": "1996-05-15",
                 "terms_accepted": True,
             },
         )
@@ -104,7 +108,14 @@ def test_otp_lockout_and_rate_limiting(app, client, make_salon):
     with patch("app.customer_auth.send_otp_email", side_effect=fake_send):
         client.post(
             "/api/customer/auth/signup/request-code",
-            json={"salon_id": str(salon.id), "name": "Lock", "email": "lock@example.com", "terms_accepted": True},
+            json={
+                "salon_id": str(salon.id),
+                "name": "Lock",
+                "email": "lock@example.com",
+                "phone": "+919876543211",
+                "birthday": "1995-03-10",
+                "terms_accepted": True,
+            },
         )
         real_code = sent[0]
         wrong = "999999" if real_code != "999999" else "888888"
