@@ -3,6 +3,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, ownerFetch, ownerLoginUrl, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
+import { LocationPicker } from "../../components/LocationPicker";
 
 type MeResponse = {
   user: { id: string; email: string; role: string; salon_id: string | null };
@@ -64,7 +65,7 @@ export default function SettingsPage() {
   const [addressInput, setAddressInput] = useState("");
   const [latInput, setLatInput] = useState("");
   const [lngInput, setLngInput] = useState("");
-  const [locBusy, setLocBusy] = useState(false);
+  const [radiusInput, setRadiusInput] = useState(100);
   const [kioskUrlOnce, setKioskUrlOnce] = useState("");
   const [kioskCopied, setKioskCopied] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -97,6 +98,7 @@ export default function SettingsPage() {
       setAddressInput(d.salon.address || "");
       setLatInput(d.salon.latitude !== null ? String(d.salon.latitude) : "");
       setLngInput(d.salon.longitude !== null ? String(d.salon.longitude) : "");
+      setRadiusInput(d.salon.geofence_radius_meters || 100);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         window.location.href = ownerLoginUrl(window.location.pathname + window.location.search);
@@ -331,61 +333,31 @@ export default function SettingsPage() {
                 ))}
               </datalist>
             </label>
-            <p style={{ margin: "0 0 10px" }}>
-              <span className={latInput && lngInput ? "pill ok" : "pill warn"}>
-                {latInput && lngInput ? "✓ Salon location set for check-ins" : "Location not set yet"}
-              </span>
-            </p>
-            {isOwner && (
-              <button
-                type="button"
-                className="button secondary lg"
-                style={{ marginBottom: 14 }}
-                disabled={locBusy}
-                onClick={() => {
-                  if (!navigator.geolocation) {
-                    setNotice({ kind: "error", text: "Geolocation is not supported in this browser." });
-                    return;
-                  }
-                  setLocBusy(true);
-                  navigator.geolocation.getCurrentPosition(
-                    async (pos) => {
-                      const nextLat = pos.coords.latitude.toFixed(6);
-                      const nextLng = pos.coords.longitude.toFixed(6);
-                      setLatInput(nextLat);
-                      setLngInput(nextLng);
-                      try {
-                        const res = await ownerFetch<{ address: string }>(
-                          `/api/public/reverse-geocode?lat=${encodeURIComponent(nextLat)}&lng=${encodeURIComponent(nextLng)}`,
-                          { skipRefresh: true }
-                        );
-                        if (res.address) {
-                          setAddressInput(res.address);
-                          setNotice({ kind: "ok", text: "Current location captured and salon address updated — tap Save settings to apply." });
-                        } else {
-                          setNotice({ kind: "ok", text: "Current location captured — tap Save settings to apply." });
-                        }
-                      } catch {
-                        setNotice({ kind: "ok", text: "Current location captured — address lookup unavailable, update address text if needed and tap Save settings." });
-                      } finally {
-                        setLocBusy(false);
-                      }
-                    },
-                    () => {
-                      setLocBusy(false);
-                      setNotice({ kind: "error", text: "Location permission denied. Allow location access in your browser and try again." });
-                    },
-                    { enableHighAccuracy: true, timeout: 10000 }
-                  );
-                }}
-              >
-                {locBusy ? "Detecting location…" : "Use my current location"}
-              </button>
-            )}
+            <LocationPicker
+              latitude={latInput}
+              longitude={lngInput}
+              radiusMeters={radiusInput}
+              disabled={!isOwner}
+              onChange={(nextLat, nextLng) => {
+                setLatInput(nextLat);
+                setLngInput(nextLng);
+              }}
+              onAddressDetected={(addr) => setAddressInput(addr)}
+            />
             <div className="grid-2">
               <label htmlFor="st-rad">
                 Radius (meters)
-                <input id="st-rad" className="field" name="geofence_radius_meters" type="number" min={10} max={5000} defaultValue={data.salon.geofence_radius_meters} key={`gr-${data.salon.id}`} disabled={!isOwner} />
+                <input
+                  id="st-rad"
+                  className="field"
+                  name="geofence_radius_meters"
+                  type="number"
+                  min={10}
+                  max={5000}
+                  value={radiusInput}
+                  onChange={(e) => setRadiusInput(Number(e.target.value) || 100)}
+                  disabled={!isOwner}
+                />
               </label>
               <label htmlFor="st-cd">
                 Cooldown (hours)

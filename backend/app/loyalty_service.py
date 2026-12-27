@@ -1,6 +1,7 @@
 """Transactional loyalty engine: geofenced scan-to-stamp, void/reversal, badges, referrals, rewards & card reissue."""
 import uuid
 from datetime import datetime, timedelta
+from flask import current_app
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from .audit import record_audit
@@ -561,7 +562,25 @@ def scan_to_stamp_atomic(
 
     distance = haversine_meters(coords[0], coords[1], float(salon.latitude), float(salon.longitude))
     radius = int(salon.geofence_radius_meters or 100)
-    accuracy = parse_accuracy(accuracy_meters)
+    accuracy, acc_valid = parse_accuracy(accuracy_meters)
+    if not acc_valid:
+        raise LoyaltyError(
+            "GPS accuracy reading was invalid. Please try again with location enabled.",
+            400,
+            "invalid_accuracy",
+        )
+    max_acc = int(current_app.config.get("MAX_SCAN_ACCURACY_METERS", 150) or 150)
+    if accuracy is not None and accuracy > max_acc:
+        raise LoyaltyError(
+            f"Your GPS signal is too weak (±{int(round(accuracy))} m). Step near a window or turn on precise location and try again.",
+            400,
+            "weak_accuracy",
+            extra={
+                "accuracy_meters": round(accuracy, 1),
+                "max_accuracy_meters": max_acc,
+                "salon_name": salon.name,
+            },
+        )
 
     try:
         profile = db.session.get(CustomerProfile, customer.id)
@@ -692,8 +711,9 @@ def scan_to_stamp_atomic(
             daily_qr_id=daily.id,
             source="qr_scan",
             status="stamped",
-            latitude=coords[0],
-            longitude=coords[1],
+            # Privacy: do not store customer GPS coordinates on visits; keep only distance & accuracy.
+            latitude=None,
+            longitude=None,
             accuracy_meters=accuracy,
             distance_meters=distance,
             stamped_at=now,

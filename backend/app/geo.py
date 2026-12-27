@@ -5,7 +5,7 @@ EARTH_RADIUS_METERS = 6_371_000.0
 
 
 def parse_coordinates(latitude, longitude) -> tuple[float, float] | None:
-    """Validate and return (lat, lng) floats or None if invalid/missing."""
+    """Validate and return (lat, lng) floats or None if invalid/missing/Null Island."""
     if latitude is None or longitude is None or isinstance(latitude, bool) or isinstance(longitude, bool):
         return None
     try:
@@ -17,19 +17,25 @@ def parse_coordinates(latitude, longitude) -> tuple[float, float] | None:
         return None
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
         return None
+    # Reject Null Island (0, 0), a common placeholder/broken GPS reading.
+    if abs(lat) < 1e-6 and abs(lng) < 1e-6:
+        return None
     return lat, lng
 
 
-def parse_accuracy(accuracy_meters) -> float | None:
-    if accuracy_meters is None or accuracy_meters == "" or isinstance(accuracy_meters, bool):
-        return None
+def parse_accuracy(accuracy_meters) -> tuple[float | None, bool]:
+    """Validate optional GPS accuracy (meters). Returns (value_or_none, is_valid)."""
+    if accuracy_meters is None or accuracy_meters == "":
+        return None, True
+    if isinstance(accuracy_meters, bool):
+        return None, False
     try:
         acc = float(accuracy_meters)
     except (ValueError, TypeError):
-        return None
-    if not math.isfinite(acc) or acc < 0:
-        return None
-    return acc
+        return None, False
+    if not math.isfinite(acc) or acc < 0 or acc > 100_000.0:
+        return None, False
+    return acc, True
 
 
 def haversine_meters(lat1: float, lng1: float, lat2: float, lng2: float) -> float:

@@ -3,6 +3,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, ownerFetch, ownerLogout, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
+import { LocationPicker } from "../../components/LocationPicker";
 
 type MeResponse = {
   user: { id: string; email: string; role: string; salon_id: string | null };
@@ -30,8 +31,6 @@ export default function AdminSalonsPage() {
   const [address, setAddress] = useState("");
   const [lat, setLat] = useState("");
   const [lng, setLng] = useState("");
-  const [locBusy, setLocBusy] = useState(false);
-  const [locNote, setLocNote] = useState("");
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   const load = useCallback(async () => {
@@ -67,44 +66,6 @@ export default function AdminSalonsPage() {
       });
   }, [load]);
 
-  function detectLocation() {
-    if (!navigator.geolocation) {
-      setLocNote("Location is not supported in this browser.");
-      return;
-    }
-    setLocBusy(true);
-    setLocNote("Detecting salon address…");
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const nextLat = pos.coords.latitude.toFixed(6);
-        const nextLng = pos.coords.longitude.toFixed(6);
-        setLat(nextLat);
-        setLng(nextLng);
-        try {
-          const res = await ownerFetch<{ address: string }>(
-            `/api/public/reverse-geocode?lat=${encodeURIComponent(nextLat)}&lng=${encodeURIComponent(nextLng)}`,
-            { skipRefresh: true }
-          );
-          if (res.address) {
-            setAddress(res.address);
-            setLocNote("Location captured and address filled.");
-          } else {
-            setLocNote("Location captured. Confirm the street address above.");
-          }
-        } catch {
-          setLocNote("Location captured. Type the street address above.");
-        } finally {
-          setLocBusy(false);
-        }
-      },
-      () => {
-        setLocBusy(false);
-        setLocNote("Could not access location. Allow location permission or leave blank for now.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
-  }
-
   async function createSalon(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
@@ -138,7 +99,6 @@ export default function AdminSalonsPage() {
       setAddress("");
       setLat("");
       setLng("");
-      setLocNote("");
       setNotice({
         kind: "ok",
         text: `Provisioned "${res.name}"${res.salon_code ? ` (${res.salon_code})` : ""}. It now has its own isolated DB tenant and rotating QR.`,
@@ -321,17 +281,16 @@ export default function AdminSalonsPage() {
             placeholder="Street address, area, city"
           />
         </label>
-        <div className="row between" style={{ marginBottom: 8, gap: 8 }}>
-          <button type="button" className="button secondary" disabled={locBusy} onClick={detectLocation}>
-            {locBusy ? "Detecting location…" : "Use my current location"}
-          </button>
-          {lat && lng && <span className="pill ok">✓ GPS saved</span>}
-        </div>
-        {locNote && (
-          <p className="muted small" role="status" style={{ marginTop: 0 }}>
-            {locNote}
-          </p>
-        )}
+        <LocationPicker
+          latitude={lat}
+          longitude={lng}
+          radiusMeters={100}
+          onChange={(nextLat, nextLng) => {
+            setLat(nextLat);
+            setLng(nextLng);
+          }}
+          onAddressDetected={(addr) => setAddress(addr)}
+        />
         <div className="grid-2">
           <label htmlFor="ps-tz">
             Timezone

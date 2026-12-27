@@ -3,6 +3,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
+import { LocationPicker } from "../../components/LocationPicker";
 
 export default function SignupPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
@@ -10,8 +11,6 @@ export default function SignupPage() {
   const [address, setAddress] = useState("");
   const [lat, setLat] = useState("");
   const [lng, setLng] = useState("");
-  const [locBusy, setLocBusy] = useState(false);
-  const [locNote, setLocNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -27,51 +26,15 @@ export default function SignupPage() {
     loadConfig();
   }, [loadConfig]);
 
-  function detectLocation() {
-    if (!navigator.geolocation) {
-      setLocNote("Location is not supported in this browser.");
-      return;
-    }
-    setLocBusy(true);
-    setLocNote("Detecting salon address…");
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const nextLat = pos.coords.latitude.toFixed(6);
-        const nextLng = pos.coords.longitude.toFixed(6);
-        setLat(nextLat);
-        setLng(nextLng);
-        try {
-          const res = await ownerFetch<{ address: string }>(
-            `/api/public/reverse-geocode?lat=${encodeURIComponent(nextLat)}&lng=${encodeURIComponent(nextLng)}`,
-            { skipRefresh: true }
-          );
-          if (res.address) {
-            setAddress(res.address);
-            setLocNote("Current location captured and address filled.");
-          } else {
-            setLocNote("Location captured. Please confirm your street address above.");
-          }
-        } catch {
-          setLocNote("Location captured. Address lookup unavailable — type your street address above.");
-        } finally {
-          setLocBusy(false);
-        }
-      },
-      () => {
-        setLocBusy(false);
-        setLocNote("Could not access location. Allow location permission in your browser and try again.");
-      },
-      { enableHighAccuracy: true, timeout: 10000 }
-    );
-  }
-
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     setBusy(true);
     setError("");
     const f = new FormData(e.currentTarget);
-    if (!lat.trim() || !lng.trim()) {
-      setError("Tap 'Use my current location' so customers can stamp inside your salon.");
+    const numLat = Number(lat);
+    const numLng = Number(lng);
+    if (!lat.trim() || !lng.trim() || !Number.isFinite(numLat) || !Number.isFinite(numLng) || (Math.abs(numLat) < 1e-6 && Math.abs(numLng) < 1e-6)) {
+      setError("Set your salon location using GPS, the map pin, or valid latitude and longitude.");
       setBusy(false);
       return;
     }
@@ -83,8 +46,8 @@ export default function SignupPage() {
           address: address.trim(),
           full_name: f.get("full_name"),
           timezone: f.get("timezone"),
-          latitude: Number(lat),
-          longitude: Number(lng),
+          latitude: numLat,
+          longitude: numLng,
           email: f.get("email"),
           password: f.get("password"),
         },
@@ -143,24 +106,19 @@ export default function SignupPage() {
               required
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              placeholder="Tap 'Use my current location' to fill automatically"
+              placeholder="Tap 'Use my current location' or drag the pin to fill"
             />
           </label>
-          <div className="row between" style={{ marginBottom: 8, gap: 8 }}>
-            <button type="button" className="button secondary lg" disabled={locBusy} onClick={detectLocation}>
-              {locBusy ? "Detecting location…" : "Use my current location"}
-            </button>
-          </div>
-          {lat && lng && (
-            <p style={{ margin: "0 0 8px" }}>
-              <span className="pill ok">✓ Salon location saved</span>
-            </p>
-          )}
-          {locNote && (
-            <p className="muted small" role="status" style={{ marginTop: 0 }}>
-              {locNote}
-            </p>
-          )}
+          <LocationPicker
+            latitude={lat}
+            longitude={lng}
+            radiusMeters={100}
+            onChange={(nextLat, nextLng) => {
+              setLat(nextLat);
+              setLng(nextLng);
+            }}
+            onAddressDetected={(addr) => setAddress(addr)}
+          />
           <label htmlFor="s-owner">
             Your name
             <input id="s-owner" className="field" name="full_name" maxLength={160} defaultValue="Owner" />
