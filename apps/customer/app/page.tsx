@@ -6,7 +6,7 @@ import { customerFetch } from "../lib/api";
 
 const OWNER_BASE_URL = (
   process.env.NEXT_PUBLIC_OWNER_APP_URL ||
-  (process.env.NEXT_PUBLIC_ON_VERCEL === "1" ? "/owner" : "https://loyalityflow-owner.onrender.com")
+  (process.env.NEXT_PUBLIC_MULTI_SERVICE === "1" ? "/owner" : "https://loyalityflow-owner.onrender.com")
 ).replace(/\/$/, "");
 
 export default function HomePage() {

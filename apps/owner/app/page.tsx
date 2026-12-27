@@ -7,7 +7,7 @@ import { ownerPath } from "../lib/paths";
 
 const CUSTOMER_BASE_URL = (
   process.env.NEXT_PUBLIC_CUSTOMER_APP_URL ??
-  (process.env.NEXT_PUBLIC_ON_VERCEL === "1" ? "" : "https://loyalityflow-customer.onrender.com")
+  (process.env.NEXT_PUBLIC_BASE_PATH === "/owner" ? "" : "https://loyalityflow-customer.onrender.com")
 ).replace(/\/$/, "");
 
 export default function OwnerHomePage() {
