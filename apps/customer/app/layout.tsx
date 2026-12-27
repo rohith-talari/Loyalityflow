@@ -3,7 +3,7 @@ import { PwaRegister } from "../components/PwaRegister";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sharp Studio — Stamp Card",
+  title: "LoyaltyFlow — Stamp Card",
   description: "Collect digital salon stamps, unlock permanent badges, and claim rewards.",
   appleWebApp: { capable: true, title: "LoyaltyCard", statusBarStyle: "black-translucent" },
   icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },

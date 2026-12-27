@@ -2,7 +2,7 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Sharp Studio — Owner Portal",
+    name: "LoyaltyFlow — Owner Portal",
     short_name: "SalonOwner",
     description: "Live check-in feed, 60-minute rotating QR kiosk, rewards, customers, and salon settings.",
     start_url: "/dashboard",

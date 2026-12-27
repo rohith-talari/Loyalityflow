@@ -17,7 +17,7 @@ export function OwnerShell({
 }) {
   const pathname = usePathname();
   const q = salonId ? `?salonId=${encodeURIComponent(salonId)}` : "";
-  const displayBrand = brandName ? `${brandName.replace(/\.$/, "")}.` : "Sharp Studio.";
+  const displayBrand = brandName ? `${brandName.replace(/\.$/, "")}.` : "LoyaltyFlow.";
 
   const navItems = [
     {

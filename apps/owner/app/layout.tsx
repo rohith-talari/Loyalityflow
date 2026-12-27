@@ -3,7 +3,7 @@ import { PwaRegister } from "../components/PwaRegister";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Sharp Studio — Owner Portal",
+  title: "LoyaltyFlow — Owner Portal",
   description: "Live check-in feed, rotating QR display, customers, rewards, and salon settings.",
   appleWebApp: { capable: true, title: "SalonOwner", statusBarStyle: "black-translucent" },
   icons: { icon: "/icons/icon-192.png", apple: "/icons/apple-touch-icon.png" },

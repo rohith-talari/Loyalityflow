@@ -2,7 +2,7 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Sharp Studio — Loyalty Card",
+    name: "LoyaltyFlow — Loyalty Card",
     short_name: "LoyaltyCard",
     description: "Scan to collect salon stamps, unlock permanent badges, and redeem rewards.",
     start_url: "/card",
