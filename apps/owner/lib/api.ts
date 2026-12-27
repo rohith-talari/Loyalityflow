@@ -1,10 +1,7 @@
 "use client";
 
-import { ownerPath } from "./paths";
-
 export const API = (process.env.NEXT_PUBLIC_API_BASE_URL ?? "").replace(/\/$/, "");
 export const CUSTOMER_APP_URL = (process.env.NEXT_PUBLIC_CUSTOMER_APP_URL ?? "").replace(/\/$/, "");
-export const DEFAULT_SALON_ID = process.env.NEXT_PUBLIC_DEFAULT_SALON_ID || "";
 
 export class ApiError extends Error {
   status: number;
@@ -39,7 +36,7 @@ async function tryRefreshOwner(): Promise<boolean> {
           const data = (await r.json()) as { code?: string };
           if (data.code === "reverify_required" && typeof window !== "undefined") {
             const next = encodeURIComponent(window.location.pathname + window.location.search);
-            window.location.href = ownerPath(`/login?reason=reverify&next=${next}`);
+            window.location.href = `/login?reason=reverify&next=${next}`;
           }
         } catch {}
         return false;

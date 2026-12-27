@@ -700,6 +700,10 @@ def owner_email_verify_code():
         metadata={"email_masked": _mask_email(row.email)},
     )
     db.session.commit()
+    try:
+        ensure_daily_qr(salon)
+    except Exception:
+        current_app.logger.warning("daily_qr_warmup_after_verify_failed", extra={"fields": {"salon_id": str(salon.id)}})
     return jsonify(
         {
             "ok": True,

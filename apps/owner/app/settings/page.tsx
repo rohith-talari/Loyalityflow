@@ -447,9 +447,16 @@ export default function SettingsPage() {
               </div>
             )}
             {data.sms_stats && (
-              <div className="row between muted small" style={{ margin: "0 0 14px" }}>
-                <span>SMS opt-in: {data.sms_stats.opted_in}</span>
-                <span>SMS: {data.sms_stats.provider_configured ? data.sms_stats.provider : "not set"}</span>
+              <div style={{ margin: "0 0 14px" }}>
+                <div className="row between muted small">
+                  <span>SMS opt-in: {data.sms_stats.opted_in}</span>
+                  <span>SMS: {data.sms_stats.provider_configured ? data.sms_stats.provider : "not set"}</span>
+                </div>
+                {!data.sms_stats.provider_configured && (
+                  <p className="small" style={{ color: "var(--danger-text)", margin: "4px 0 0" }}>
+                    To send real SMS, set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER (or SMS_WEBHOOK_URL) on Render.
+                  </p>
+                )}
               </div>
             )}
             {isOwner && <button className="button lg">Save settings</button>}

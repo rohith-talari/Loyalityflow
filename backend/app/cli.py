@@ -34,10 +34,10 @@ def seed():
     """Idempotently seed a default salon, loyalty program, owner, staff, and optional platform admin."""
     is_prod = current_app.config.get("ENV") == "production"
 
-    salon_name = os.environ.get("SEED_SALON_NAME", "Sharp Studio").strip()
+    salon_name = os.environ.get("SEED_SALON_NAME", "LoyaltyFlow Salon").strip()
     salon_tz = os.environ.get("SEED_SALON_TIMEZONE", "Asia/Kolkata").strip()
-    owner_email = os.environ.get("SEED_OWNER_EMAIL", "owner@sharpstudio.local").strip().lower()
-    staff_email = os.environ.get("SEED_STAFF_EMAIL", "staff@sharpstudio.local").strip().lower()
+    owner_email = os.environ.get("SEED_OWNER_EMAIL", "owner@loyaltyflow.local").strip().lower()
+    staff_email = os.environ.get("SEED_STAFF_EMAIL", "staff@loyaltyflow.local").strip().lower()
     admin_email = os.environ.get("SEED_ADMIN_EMAIL", "admin@loyaltyflow.local").strip().lower()
 
     owner_password = os.environ.get("SEED_OWNER_PASSWORD") or (None if is_prod else "OwnerPass123!")
