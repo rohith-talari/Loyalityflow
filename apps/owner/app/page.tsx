@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import { HeroBackdrop } from "../components/HeroBackdrop";
 import { ownerFetch } from "../lib/api";
 
 const CUSTOMER_BASE_URL = (process.env.NEXT_PUBLIC_CUSTOMER_APP_URL || "https://loyalityflow-customer.onrender.com").replace(/\/$/, "");
@@ -85,9 +86,9 @@ export default function OwnerHomePage() {
 
       {/* HERO SECTION */}
       <section id="home" className="brut-hero">
-        <div className="brut-hero-vignette" />
+        <HeroBackdrop parallaxTargetId="hero-marquee-parallax" />
 
-        <div className="brut-hero-marquee-wrap">
+        <div id="hero-marquee-parallax" className="brut-hero-marquee-wrap">
           <div className="brut-marquee">
             <span className="brut-hero-word">LoyaltyFlow</span>
             <span className="brut-hero-word">LoyaltyFlow</span>

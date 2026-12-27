@@ -81,13 +81,56 @@
             background: linear-gradient(135deg, rgba(255,255,255,0.42), rgba(255,255,255,0.08));
             border: 1px solid rgba(255,255,255,0.3);
         }
-        /* Subtle brutalist grid & metallic ambient hero backdrop */
-        .hero-grid {
-            background-image:
-                radial-gradient(ellipse 65% 45% at 50% 42%, rgba(255,255,255,0.09) 0%, rgba(181,122,74,0.06) 40%, transparent 72%),
-                linear-gradient(to right, rgba(255,255,255,0.03) 1px, transparent 1px),
-                linear-gradient(to bottom, rgba(255,255,255,0.03) 1px, transparent 1px);
-            background-size: 100% 100%, 64px 64px, 64px 64px;
+        /* Hero Photo Backdrop (Ken Burns + Crossfade + Scrim + Scroll Parallax) */
+        .hero-media {
+            position: absolute;
+            inset: -6%;
+            z-index: 0;
+            overflow: hidden;
+            will-change: transform;
+            transform: translate3d(0, 0, 0);
+            pointer-events: none;
+        }
+        .hero-slide {
+            position: absolute;
+            inset: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            opacity: 0;
+            filter: grayscale(70%) contrast(1.14) brightness(0.56);
+            transition: opacity 1.4s ease-in-out;
+            will-change: transform, opacity;
+        }
+        .hero-slide.is-active { opacity: 1; }
+        @keyframes kb-drift-0 {
+            0% { transform: scale(1.04) translate3d(0%, 0%, 0); }
+            100% { transform: scale(1.13) translate3d(-1.5%, -1%, 0); }
+        }
+        @keyframes kb-drift-1 {
+            0% { transform: scale(1.12) translate3d(1.5%, -1%, 0); }
+            100% { transform: scale(1.04) translate3d(-1%, 1%, 0); }
+        }
+        @keyframes kb-drift-2 {
+            0% { transform: scale(1.04) translate3d(-1.2%, 1%, 0); }
+            100% { transform: scale(1.13) translate3d(1.2%, -0.8%, 0); }
+        }
+        .kb-0 { animation: kb-drift-0 14s ease-in-out infinite alternate; }
+        .kb-1 { animation: kb-drift-1 14s ease-in-out infinite alternate; }
+        .kb-2 { animation: kb-drift-2 14s ease-in-out infinite alternate; }
+        .hero-scrim {
+            position: absolute;
+            inset: 0;
+            z-index: 1;
+            pointer-events: none;
+            background:
+                radial-gradient(ellipse 84% 66% at 50% 42%, rgba(8,8,8,0.22) 0%, rgba(8,8,8,0.56) 68%, rgba(8,8,8,0.86) 100%),
+                linear-gradient(to bottom, rgba(8,8,8,0.48) 0%, rgba(8,8,8,0.14) 38%, rgba(8,8,8,0.68) 78%, #080808 100%);
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .kb-0, .kb-1, .kb-2 { animation: none; }
+            .hero-slide { transition: none; transform: scale(1.03); }
+            .hero-media, #heroMarqueeWrap { transform: none !important; will-change: auto; }
         }
         /* Interactive Tier Card Sheen */
         .tier-card {
@@ -168,22 +211,31 @@
     </div>
 
     <!-- HERO SECTION -->
-    <section id="home" class="relative min-h-screen w-full flex flex-col justify-between overflow-hidden hero-grid">
-        <!-- Dark Vignette Overlay -->
-        <div class="absolute inset-0 z-0 bg-gradient-to-t from-void via-void/25 to-void/70 pointer-events-none"></div>
+    <section id="home" class="relative min-h-screen w-full flex flex-col justify-between overflow-hidden bg-void">
+        <!-- Layer 0: Salon Photography Backdrop -->
+        <div id="heroMedia" class="hero-media" aria-hidden="true">
+            <img src="apps/customer/public/images/hero-1.jpg" alt="" loading="eager" fetchpriority="high"
+                 class="hero-slide kb-0 is-active" style="object-position: 50% 45%;">
+            <img data-src="apps/customer/public/images/hero-2.jpg" alt="" loading="lazy"
+                 class="hero-slide kb-1" style="object-position: 50% 24%;">
+            <img data-src="apps/customer/public/images/hero-3.jpg" alt="" loading="lazy"
+                 class="hero-slide kb-2" style="object-position: 50% 50%;">
+        </div>
+        <!-- Layer 1: Dark Scrim Overlay -->
+        <div class="hero-scrim" aria-hidden="true"></div>
 
-        <!-- Giant Overlapping Marquee Text -->
-        <div class="relative z-10 w-full overflow-hidden my-auto pt-24 pb-8 select-none pointer-events-none">
+        <!-- Layer 2: Giant Overlapping Marquee Text -->
+        <div id="heroMarqueeWrap" class="relative z-[2] w-full overflow-hidden my-auto pt-24 pb-8 select-none pointer-events-none">
             <div class="flex whitespace-nowrap animate-marquee">
-                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/90 px-6 uppercase">LoyaltyFlow</span>
-                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/90 px-6 uppercase">LoyaltyFlow</span>
-                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/90 px-6 uppercase">LoyaltyFlow</span>
-                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/90 px-6 uppercase">LoyaltyFlow</span>
+                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/95 px-6 uppercase drop-shadow-2xl">LoyaltyFlow</span>
+                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/95 px-6 uppercase drop-shadow-2xl">LoyaltyFlow</span>
+                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/95 px-6 uppercase drop-shadow-2xl">LoyaltyFlow</span>
+                <span class="font-display font-bold text-[19vw] md:text-[16vw] leading-none tracking-tighter text-white/95 px-6 uppercase drop-shadow-2xl">LoyaltyFlow</span>
             </div>
         </div>
 
         <!-- Bottom Hero Details -->
-        <div class="relative z-10 w-full max-w-4xl mx-auto px-6 pb-12 text-center flex flex-col items-center gap-4">
+        <div class="relative z-[2] w-full max-w-4xl mx-auto px-6 pb-12 text-center flex flex-col items-center gap-4">
             <p class="font-display uppercase tracking-widest text-sm md:text-base text-white/95">
                 Scan once. Collect stamps. Unlock real rewards.
             </p>
@@ -499,6 +551,45 @@
             if (ref) params.set('ref', ref);
             window.location.href = `${CUSTOMER_APP_URL}/join?${params.toString()}`;
         });
+
+        // Hero photo slideshow crossfade + deferred loading + GPU scroll parallax
+        (() => {
+            const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+            const slides = Array.from(document.querySelectorAll('.hero-slide'));
+            const media = document.getElementById('heroMedia');
+            const marquee = document.getElementById('heroMarqueeWrap');
+            if (prefersReduced || slides.length === 0) return;
+
+            const loadDeferred = () => {
+                slides.forEach((img) => {
+                    const ds = img.getAttribute('data-src');
+                    if (ds && !img.getAttribute('src')) img.setAttribute('src', ds);
+                });
+            };
+            setTimeout(loadDeferred, 1200);
+
+            let idx = 0;
+            setInterval(() => {
+                loadDeferred();
+                slides[idx].classList.remove('is-active');
+                idx = (idx + 1) % slides.length;
+                slides[idx].classList.add('is-active');
+            }, 6500);
+
+            let ticking = false;
+            window.addEventListener('scroll', () => {
+                if (ticking) return;
+                ticking = true;
+                requestAnimationFrame(() => {
+                    ticking = false;
+                    const y = window.scrollY || 0;
+                    if (y > window.innerHeight * 1.45) return;
+                    const isMobile = window.innerWidth <= 640;
+                    if (media) media.style.transform = `translate3d(0, ${(y * (isMobile ? 0.1 : 0.18)).toFixed(1)}px, 0)`;
+                    if (marquee) marquee.style.transform = `translate3d(0, ${(y * (isMobile ? 0.05 : 0.09)).toFixed(1)}px, 0)`;
+                });
+            }, { passive: true });
+        })();
     </script>
 </body>
 </html>
