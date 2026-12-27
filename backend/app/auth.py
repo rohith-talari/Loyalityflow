@@ -1316,6 +1316,8 @@ def get_salon_settings(salon_id):
                 "winback_days": salon.winback_days,
                 "email_from_name": salon.email_from_name or "",
                 "reply_to_email": salon.reply_to_email or "",
+                "google_review_url": __import__("app.google_review", fromlist=["get_salon_google_review_url"]).get_salon_google_review_url(salon.id) or "",
+                "google_review_supported": __import__("app.google_review", fromlist=["has_google_review_column"]).has_google_review_column(),
                 "daily_email_limit": int(salon.daily_email_limit or 100),
                 "privacy_policy_version": salon.privacy_policy_version,
             },
@@ -1444,6 +1446,15 @@ def update_salon_settings(salon_id):
             return fail("Invalid reply_to_email")
         salon.reply_to_email = reply
         changes["reply_to_email"] = reply
+    if "google_review_url" in data:
+        from .google_review import set_salon_google_review_url, validate_google_review_url
+
+        cleaned_url, url_err = validate_google_review_url(data.get("google_review_url"))
+        if url_err:
+            return fail(url_err)
+        if not set_salon_google_review_url(salon.id, cleaned_url):
+            return fail("Database migration 0011 is required before saving Google review links.", 409, "migration_required")
+        changes["google_review_url"] = cleaned_url
     if "daily_email_limit" in data:
         val = data["daily_email_limit"]
         if type(val) is not int or not 1 <= val <= 50000:

@@ -4,6 +4,10 @@ import { ApiError, customerFetch } from "../../lib/api";
 import { BadgeItem, CustomerShell, LoadingPanel, formatLocalDateTime } from "../../lib/ui";
 
 type BadgeShelf = {
+  salon_id?: string;
+  salon?: string | null;
+  google_review_url?: string | null;
+  google_review_direct?: boolean;
   badges: BadgeItem[];
   lifetime_stamps: number;
   next_badge: string | null;
@@ -18,10 +22,19 @@ type BadgeShelf = {
 export default function BadgesPage() {
   const [data, setData] = useState<BadgeShelf | null>(null);
   const [error, setError] = useState("");
+  const [reviewDismissed, setReviewDismissed] = useState(false);
 
   useEffect(() => {
     customerFetch<BadgeShelf>("/api/customer/badges")
-      .then(setData)
+      .then((res) => {
+        setData(res);
+        const earnedCount = res.badges.filter((b) => b.unlocked).length;
+        try {
+          if (localStorage.getItem(`lf_review_dismissed_${res.salon_id || "s"}_${earnedCount}`) === "1") {
+            setReviewDismissed(true);
+          }
+        } catch {}
+      })
       .catch((e) => {
         if (e instanceof ApiError && e.status === 401) {
           window.location.href = "/login";
@@ -31,8 +44,19 @@ export default function BadgesPage() {
       });
   }, []);
 
+  const earnedBadges = data?.badges.filter((b) => b.unlocked) ?? [];
+  const latestBadge = earnedBadges.length > 0 ? earnedBadges[earnedBadges.length - 1] : null;
+
+  function dismissReview() {
+    setReviewDismissed(true);
+    if (!data) return;
+    try {
+      localStorage.setItem(`lf_review_dismissed_${data.salon_id || "s"}_${earnedBadges.length}`, "1");
+    } catch {}
+  }
+
   return (
-    <CustomerShell title="BADGES">
+    <CustomerShell title="BADGES" brandName={data?.salon || undefined}>
       <p className="eyebrow">Lifetime Milestones</p>
       <h1 className="title">
         Your badge <em>shelf.</em>
@@ -70,6 +94,31 @@ export default function BadgesPage() {
               </p>
             )}
           </section>
+
+          {latestBadge && data.google_review_url && !reviewDismissed && (
+            <section className="review-notice" role="status" aria-label="Google review prompt">
+              <p className="eyebrow" style={{ margin: 0, color: "#f0cf7b" }}>
+                {latestBadge.badge} badge earned &bull; Review prompt
+              </p>
+              <h2 className="review-notice-title">
+                Enjoyed {data.salon || "your visit"}?
+              </h2>
+              <p className="muted small" style={{ margin: "0 0 14px" }}>
+                Share a quick Google review for {data.salon || "this salon"} to support the team.
+              </p>
+              <a
+                className="button lg"
+                href={data.google_review_url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {data.google_review_direct ? "Leave a Google review ↗" : "Find & review on Google ↗"}
+              </a>
+              <button type="button" className="link-dismiss" onClick={dismissReview}>
+                Maybe later
+              </button>
+            </section>
+          )}
 
           <div style={{ display: "grid", gap: 12 }}>
             {data.badges.map((b) => {

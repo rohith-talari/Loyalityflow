@@ -236,6 +236,8 @@ def card():
             "member_code": customer.member_code,
             "salon_id": str(salon.id),
             "salon": salon.name,
+            "google_review_url": review_info["google_review_url"],
+            "google_review_direct": review_info["google_review_direct"],
             "timezone": salon.timezone,
             "name": customer.display_name,
             "stamps": customer.stamps_balance,
@@ -872,7 +874,10 @@ def customer_card_me():
         .limit(25)
         .all()
     )
+    from .google_review import resolve_customer_review_info
     from .models import SalonService, SalonUpdate
+
+    review_info = resolve_customer_review_info(salon)
 
     public_updates = (
         SalonUpdate.query.filter_by(salon_id=salon.id, is_public=True)
@@ -891,6 +896,8 @@ def customer_card_me():
             "member_code": customer.member_code,
             "salon_id": str(salon.id),
             "salon": salon.name,
+            "google_review_url": review_info["google_review_url"],
+            "google_review_direct": review_info["google_review_direct"],
             "timezone": salon.timezone,
             "name": customer.display_name,
             "email": profile.email if profile else None,
@@ -963,19 +970,26 @@ def customer_badges_me():
     customer, err = _customer_guard()
     if err:
         return err
+    from .google_review import resolve_customer_review_info
+
+    salon = db.session.get(Salon, customer.salon_id)
+    review_info = resolve_customer_review_info(salon)
     earned = (
         CustomerBadge.query.filter_by(customer_id=customer.id)
         .order_by(CustomerBadge.unlocked_at.asc())
         .all()
     )
     ref_count = count_visited_referrals(customer.salon_id, customer.id)
-    return jsonify(
-        serialize_badge_shelf(
-            earned_rows=earned,
-            lifetime_stamps=customer.lifetime_stamps,
-            referral_count=ref_count,
-        )
+    payload = serialize_badge_shelf(
+        earned_rows=earned,
+        lifetime_stamps=customer.lifetime_stamps,
+        referral_count=ref_count,
     )
+    payload["salon_id"] = str(salon.id) if salon else str(customer.salon_id)
+    payload["salon"] = salon.name if salon else None
+    payload["google_review_url"] = review_info["google_review_url"]
+    payload["google_review_direct"] = review_info["google_review_direct"]
+    return jsonify(payload)
 
 
 @growth.get("/api/customer/rewards")

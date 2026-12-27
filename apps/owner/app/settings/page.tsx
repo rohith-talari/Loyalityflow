@@ -31,6 +31,8 @@ type SettingsData = {
     winback_days: number;
     email_from_name: string;
     reply_to_email: string;
+    google_review_url?: string;
+    google_review_supported?: boolean;
   };
   program: {
     stamps_required: number;
@@ -125,6 +127,7 @@ export default function SettingsPage() {
           winback_days: Number(f.get("winback_days")),
           email_from_name: f.get("email_from_name"),
           reply_to_email: f.get("reply_to_email"),
+          ...(data?.salon.google_review_supported ? { google_review_url: String(f.get("google_review_url") || "").trim() } : {}),
         },
       });
       setNotice({ kind: "ok", text: "Settings saved." });
@@ -260,6 +263,25 @@ export default function SettingsPage() {
               Salon address
               <textarea id="st-addr" className="field" name="address" rows={2} maxLength={300} defaultValue={data.salon.address} key={`ad-${data.salon.id}`} disabled={!isOwner} />
             </label>
+            <label htmlFor="st-review">
+              Google review link (optional)
+              <input
+                id="st-review"
+                className="field mono"
+                name="google_review_url"
+                type="url"
+                maxLength={500}
+                placeholder="https://g.page/r/.../review"
+                defaultValue={data.salon.google_review_url || ""}
+                key={`grv-${data.salon.id}`}
+                disabled={!isOwner || data.salon.google_review_supported === false}
+              />
+            </label>
+            <p className="muted small" style={{ margin: "-8px 0 14px" }}>
+              {data.salon.google_review_supported === false
+                ? "Run migration 0011 to save a direct review link. Until then, customers get a Google Maps search link for your salon."
+                : "Customers are prompted to leave a Google review right after earning a badge at your salon."}
+            </p>
             <p className="muted small" style={{ marginTop: 0 }}>
               Email: <strong>{data.salon.email || "—"}</strong>{" "}
               <span className={data.salon.email_verified ? "pill ok" : "pill warn"}>

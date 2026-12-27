@@ -9,6 +9,8 @@ type CardData = {
   member_code: string;
   salon_id: string;
   salon: string;
+  google_review_url?: string | null;
+  google_review_direct?: boolean;
   timezone: string;
   name: string;
   stamps: number;
@@ -229,6 +231,26 @@ export default function CardPage() {
                   </p>
                 </div>
               ))}
+            </section>
+          )}
+
+          {card.google_review_url && (
+            <section className="panel" aria-label="Google review">
+              <p className="eyebrow" style={{ marginBottom: 4 }}>
+                Share your experience
+              </p>
+              <h2 style={{ fontSize: 22, marginTop: 0 }}>Review {card.salon} on Google</h2>
+              <p className="muted small" style={{ margin: "0 0 12px" }}>
+                Loved your visit? A quick review helps other clients discover {card.salon}.
+              </p>
+              <a
+                className="button secondary lg"
+                href={card.google_review_url}
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                {card.google_review_direct ? "Leave a Google review ↗" : "Find & review on Google ↗"}
+              </a>
             </section>
           )}
 

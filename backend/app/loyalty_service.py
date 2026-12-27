@@ -459,6 +459,9 @@ def _build_stamp_response(
         lifetime_stamps=customer.lifetime_stamps,
         referral_count=ref_count,
     )
+    from .google_review import resolve_customer_review_info
+
+    review_info = resolve_customer_review_info(salon)
     return {
         "status": "stamped",
         "already_stamped": already_stamped,
@@ -467,6 +470,8 @@ def _build_stamp_response(
         "member_code": customer.member_code,
         "salon_id": str(salon.id) if salon else str(customer.salon_id),
         "salon_name": salon.name if salon else None,
+        "google_review_url": review_info["google_review_url"],
+        "google_review_direct": review_info["google_review_direct"],
         "timezone": salon.timezone if salon else None,
         "name": customer.display_name,
         "stamps": customer.stamps_balance,
