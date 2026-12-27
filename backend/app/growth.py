@@ -703,8 +703,9 @@ def unsubscribe():
     db.session.commit()
     if request.method == "GET":
         return Response(
-            "<html><body style='font-family:system-ui;background:#1b1410;color:#f4ede2;padding:48px;text-align:center'>"
-            "<h1>You are unsubscribed</h1><p>You will no longer receive promotional emails from this salon.</p>"
+            "<html><body style='font-family:Inter,system-ui,sans-serif;background:#080808;color:#ffffff;padding:48px;text-align:center'>"
+            "<h1 style='letter-spacing:0.04em;text-transform:uppercase'>You are unsubscribed</h1>"
+            "<p style='color:#a3a3a3'>You will no longer receive promotional emails from this salon.</p>"
             "</body></html>",
             mimetype="text/html",
         )

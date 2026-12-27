@@ -209,7 +209,7 @@ def qr_png_data_uri(payload: str) -> str:
     qr = qrcode.QRCode(border=2, box_size=8)
     qr.add_data(payload)
     qr.make(fit=True)
-    image = qr.make_image(fill_color="#1b1410", back_color="#ffffff")
+    image = qr.make_image(fill_color="#080808", back_color="#ffffff")
     buf = BytesIO()
     image.save(buf, format="PNG")
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
