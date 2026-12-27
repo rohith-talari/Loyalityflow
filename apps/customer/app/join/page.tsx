@@ -14,6 +14,7 @@ import { CustomerShell, friendlyAuthError } from "../../lib/ui";
 
 type SalonPublic = {
   salon_id: string;
+  salon_code?: string;
   name: string;
   stamps_required: number;
   reward_name: string;
@@ -206,7 +207,10 @@ export default function JoinPage() {
 
   return (
     <CustomerShell title="JOIN" brandName={salon?.name} showNav={false}>
-      <p className="eyebrow">{salon?.name ?? "Welcome"}</p>
+      <p className="eyebrow">
+        {salon?.name ?? "Welcome"}
+        {salon?.salon_code ? ` · ${salon.salon_code}` : ""}
+      </p>
       <h1 className="title">
         {step === "details" ? (
           <>

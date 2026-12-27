@@ -119,8 +119,8 @@ def test_phone_otp_verification_and_unconfigured_sms_handling(app, make_salon, c
     # When SMS IS configured, OTP request + verify works and marks phone_verified=True.
     sent = []
 
-    def fake_sms(*, to, text, salon_name=None, include_opt_out=True):
-        sent.append((to, text, salon_name, include_opt_out))
+    def fake_sms(*, to, text, salon_name=None, salon_code=None, include_opt_out=True):
+        sent.append((to, text, salon_name, include_opt_out, salon_code))
         return True
 
     with (
@@ -129,7 +129,7 @@ def test_phone_otp_verification_and_unconfigured_sms_handling(app, make_salon, c
     ):
         r_req = c.post("/api/customer/auth/phone/request-code", headers=headers, json={})
         assert r_req.status_code == 200, r_req.get_json()
-        assert sent and sent[0][3] is False
+        assert sent and sent[0][3] is False and str(sent[0][4]).startswith("SLN-")
         code = "".join(ch for ch in sent[0][1].split("is ")[1][:6] if ch.isdigit())
         assert len(code) == 6
 

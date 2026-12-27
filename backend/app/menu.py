@@ -520,6 +520,8 @@ def preview_salon_update(salon_id):
         salon_marketing_emails_sent_today,
     )
     from .models import Customer, CustomerProfile
+    from .security import format_salon_code
+    from .sms import sms_provider_status
 
     _, err = auth_guard(salon_id, "owner", "manager")
     if err:
@@ -569,16 +571,21 @@ def preview_salon_update(salon_id):
     daily_limit = int(salon.daily_email_limit or 100)
     cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
     menu_hint = f"\n\nView services & prices: {cust_base}/menu?salon={salon.id}" if cust_base else ""
+    salon_code = format_salon_code(salon.id)
+    contact_email = salon.reply_to_email or salon.email
     body_preview = (
         f"Hi <Customer Name>,\n\n{body}{menu_hint}\n\n"
-        f"Unsubscribe anytime from this salon's emails: <one-click unsubscribe link>"
+        f"Salon: {salon.name} (Code: {salon_code})"
+        + (f" · Contact: {contact_email}" if contact_email else "")
+        + "\n\nUnsubscribe anytime from this salon's emails: <one-click unsubscribe link>"
     )
     return jsonify(
         {
+            "salon_code": salon_code,
             "from_name": salon.email_from_name or salon.name,
             "from_email": email_sender_address(current_app.config),
-            "reply_to": salon.reply_to_email or salon.email,
-            "subject": f"{salon.name}: {title}",
+            "reply_to": contact_email,
+            "subject": f"{salon.name} [{salon_code}]: {title}",
             "body_preview": body_preview,
             "email_recipients": email_recipients,
             "sms_recipients": sms_recipients,
@@ -588,6 +595,7 @@ def preview_salon_update(salon_id):
             "global_marketing_remaining": quota["marketing_remaining"],
             "otp_reserved_daily": quota["otp_reserved"],
             "email_provider": email_provider_status(current_app.config),
+            "sms_provider": sms_provider_status(current_app.config),
             "salon_email_verified": bool(salon.email_verified_at),
         }
     )
@@ -639,7 +647,15 @@ def create_salon_update(salon_id):
         "queued": 0, "sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0, "deferred": 0
     }
     db.session.refresh(update)
-    return jsonify({"update": _serialize_update(update), "delivery": dispatch_stats}), 201
+    from .sms import sms_provider_status
+
+    return jsonify(
+        {
+            "update": _serialize_update(update),
+            "delivery": dispatch_stats,
+            "sms_provider": sms_provider_status(current_app.config),
+        }
+    ), 201
 
 
 @menu.post("/api/salons/<salon_id>/reminders/run")

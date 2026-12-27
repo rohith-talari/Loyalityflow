@@ -48,6 +48,7 @@ from .qr_service import ensure_daily_qr, qr_png_data_uri
 from .rate_limit import client_ip, rate_limit
 from .routes import auth_guard, error, get_salon
 from .security import (
+    format_salon_code,
     hash_ip,
     new_referral_code,
     new_token,
@@ -238,6 +239,7 @@ def card():
             "customer_id": str(customer.id),
             "member_code": customer.member_code,
             "salon_id": str(salon.id),
+            "salon_code": format_salon_code(salon.id),
             "salon": salon.name,
             "google_review_url": review_info["google_review_url"],
             "google_review_direct": review_info["google_review_direct"],
@@ -892,6 +894,7 @@ def customer_my_salons():
             "salons": [
                 {
                     "salon_id": str(r["salon_id"]),
+                    "salon_code": format_salon_code(r["salon_id"]),
                     "salon_name": r["salon_name"],
                     "salon_timezone": r["salon_timezone"],
                     "customer_id": str(r["customer_id"]),
@@ -982,6 +985,7 @@ def customer_card_me():
             "customer_id": str(customer.id),
             "member_code": customer.member_code,
             "salon_id": str(salon.id),
+            "salon_code": format_salon_code(salon.id),
             "salon": salon.name,
             "google_review_url": review_info["google_review_url"],
             "google_review_direct": review_info["google_review_direct"],

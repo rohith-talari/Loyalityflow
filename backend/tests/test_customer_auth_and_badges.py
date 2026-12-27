@@ -8,7 +8,7 @@ def test_customer_otp_signup_session_csrf_refresh_and_badge(app, client, make_sa
     salon, _ = make_salon(name="Sharp Studio")
     sent_codes = []
 
-    def fake_send(*, to, code, salon_name, purpose, ttl_minutes):
+    def fake_send(*, to, code, salon_name, purpose, ttl_minutes, **_kw):
         sent_codes.append((to, code, purpose))
         return True
 

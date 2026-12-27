@@ -35,8 +35,8 @@ from .models import (
     utcnow,
 )
 from .qr_service import ensure_daily_qr, salon_today
-from .security import generate_unsubscribe_token
-from .sms import deliver_sms
+from .security import format_salon_code, generate_unsubscribe_token
+from .sms import deliver_sms, get_last_sms_error
 
 
 def deliver_email(
@@ -82,7 +82,16 @@ def get_last_otp_error() -> tuple[str | None, str | None]:
     return getattr(_otp_error_local, "last", (None, None))
 
 
-def send_otp_email(*, to: str, code: str, salon_name: str, purpose: str, ttl_minutes: int = 10) -> bool:
+def send_otp_email(
+    *,
+    to: str,
+    code: str,
+    salon_name: str,
+    purpose: str,
+    ttl_minutes: int = 10,
+    reply_to: str | None = None,
+    salon_code: str | None = None,
+) -> bool:
     """Send a transactional one-time code email (uses reserved OTP headroom in the shared provider quota)."""
     _otp_error_local.last = (None, None)
     cfg = current_app.config
@@ -108,21 +117,28 @@ def send_otp_email(*, to: str, code: str, salon_name: str, purpose: str, ttl_min
         "login": "sign in",
     }.get(purpose, "sign in")
     sender = email_sender_address(cfg) or "no-reply@loyaltyflow.local"
+    salon_line = f"{salon_name} (Salon Code: {salon_code})" if salon_code else salon_name
+    contact_line = f"\nSalon contact: {reply_to}" if reply_to else ""
     if provider.name == "dev" and cfg.get("ENV") == "development" and cfg.get("DEV_LOG_OTP"):
-        print(f"[DEV OTP] salon={salon_name} purpose={purpose} email={to} code={code}", flush=True)
+        print(
+            f"[DEV OTP] salon={salon_line} reply_to={reply_to or '-'} purpose={purpose} email={to} code={code}",
+            flush=True,
+        )
         return True
 
     res = provider.send(
         EmailPayload(
             to=to,
-            subject=f"Your {salon_name} verification code: {code}",
+            subject=f"Your {salon_name} verification code: {code}" + (f" [{salon_code}]" if salon_code else ""),
             text=(
-                f"Your one-time verification code to {verb} at {salon_name} is:\n\n"
+                f"Your one-time verification code to {verb} at {salon_line} is:\n\n"
                 f"    {code}\n\n"
                 f"This code expires in {ttl_minutes} minutes. If you didn't request this email, you can safely ignore it."
+                f"{contact_line}"
             ),
             from_email=sender,
             from_name=salon_name or str(cfg.get("EMAIL_FROM_NAME") or "LoyaltyFlow"),
+            reply_to=reply_to,
         )
     )
     if not res.ok:
@@ -341,12 +357,22 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
         message.attempts += 1
         try:
             if channel == "sms":
-                delivered = sms_fn(to=profile.phone, text=message.text, salon_name=salon.name)
+                s_code = format_salon_code(salon.id)
+                try:
+                    delivered = sms_fn(to=profile.phone, text=message.text, salon_name=salon.name, salon_code=s_code)
+                except TypeError:
+                    delivered = sms_fn(to=profile.phone, text=message.text, salon_name=salon.name)
                 if delivered:
                     message.status = "sent"
                     message.sent_at = ref_now
                     sms_sent_count += 1
                     sent_count += 1
+                else:
+                    sms_code, sms_err = get_last_sms_error()
+                    message.last_error = (sms_err or "SMS provider rejected message")[:255]
+                    if sms_code == "sms_unconfigured" or message.attempts >= 5:
+                        message.status = "failed"
+                    failed_count += 1
             else:
                 unsub_token = generate_unsubscribe_token(
                     current_app.config["SECRET_KEY"], str(profile.customer_id), str(salon.id)
@@ -436,6 +462,9 @@ def _dispatch_salon_update_scoped(update_id, *, now_utc: datetime | None = None,
     )
     cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
     menu_hint = f"\n\nView services & prices: {cust_base}/menu?salon={salon.id}" if cust_base else ""
+    salon_code = format_salon_code(salon.id)
+    contact_email = salon.reply_to_email or salon.email
+    salon_footer = f"\n\nSalon: {salon.name} (Code: {salon_code})" + (f" · Contact: {contact_email}" if contact_email else "")
 
     for profile, customer in rows:
         if update.send_email and profile.marketing_ok:
@@ -447,8 +476,8 @@ def _dispatch_salon_update_scoped(update_id, *, now_utc: datetime | None = None,
                 priority="marketing",
                 update_id=update.id,
                 key=f"upd-{update.id}-email",
-                subject=f"{salon.name}: {update.title}",
-                text=f"Hi {customer.display_name},\n\n{update.body}{menu_hint}",
+                subject=f"{salon.name} [{salon_code}]: {update.title}",
+                text=f"Hi {customer.display_name},\n\n{update.body}{menu_hint}{salon_footer}",
                 now=ref_now,
             ):
                 queued += 1
@@ -582,12 +611,16 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
 
                     for svc, svc_last in candidates:
                         days_ago = max(1, (ref_now - svc_last).days)
-                        subj = f"Time for your next {svc.name} at {salon.name}"
+                        s_code = format_salon_code(salon.id)
+                        contact_email = salon.reply_to_email or salon.email
+                        subj = f"Time for your next {svc.name} at {salon.name} [{s_code}]"
                         email_text = (
                             f"Hi {customer.display_name},\n\n"
                             f"It's been {days_ago} days since your last {svc.name} at {salon.name}. "
                             f"Drop in soon to keep your look fresh and collect another stamp!"
                             f"{menu_link}"
+                            f"\n\nSalon: {salon.name} (Code: {s_code})"
+                            + (f" · Contact: {contact_email}" if contact_email else "")
                         )
                         sms_text = (
                             f"Hi {customer.display_name}, time for your next {svc.name}? "

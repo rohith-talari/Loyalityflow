@@ -41,6 +41,15 @@ def token_hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def format_salon_code(salon_id) -> str:
+    """Return a deterministic, human-readable salon code (SLN-XXXXXX, 6 digits 0-9) without DB migration."""
+    if not salon_id:
+        return ""
+    digest = hashlib.sha256(f"lf-salon:{str(salon_id).lower()}".encode("utf-8")).hexdigest()
+    num = (int(digest[:8], 16) % 900000) + 100000
+    return f"SLN-{num}"
+
+
 def hash_ip(ip_addr: str | None, secret: str) -> str | None:
     if not ip_addr:
         return None

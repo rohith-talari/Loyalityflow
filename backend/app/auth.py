@@ -259,6 +259,8 @@ def _create_and_send_owner_email_code(*, salon: Salon, staff: Staff, email: str)
         salon_name=salon.name,
         purpose="verify_salon",
         ttl_minutes=max(1, ttl // 60),
+        reply_to=salon.reply_to_email or norm,
+        salon_code=__import__("app.security", fromlist=["format_salon_code"]).format_salon_code(salon.id),
     )
     return delivered, ttl
 
@@ -770,6 +772,8 @@ def owner_password_forgot_request_code():
                 salon_name=salon.name,
                 purpose="reset_password",
                 ttl_minutes=max(1, ttl // 60),
+                reply_to=salon.reply_to_email or salon.email,
+                salon_code=__import__("app.security", fromlist=["format_salon_code"]).format_salon_code(salon.id),
             )
             if not delivered:
                 from .tasks import get_last_otp_error
@@ -1344,6 +1348,7 @@ def get_salon_settings(salon_id):
         {
             "salon": {
                 "id": str(salon.id),
+                "salon_code": __import__("app.security", fromlist=["format_salon_code"]).format_salon_code(salon.id),
                 "name": salon.name,
                 "address": salon.address or "",
                 "email": salon.email or "",

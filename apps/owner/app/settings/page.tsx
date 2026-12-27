@@ -2,7 +2,6 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, ownerFetch } from "../../lib/api";
-import { ownerPath } from "../../lib/paths";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
 
 type MeResponse = {
@@ -13,6 +12,7 @@ type MeResponse = {
 type SettingsData = {
   salon: {
     id: string;
+    salon_code?: string;
     name: string;
     address: string;
     email: string;
@@ -78,7 +78,7 @@ export default function SettingsPage() {
         setSalonId(isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
       })
       .catch(() => {
-        window.location.href = ownerPath("/login?next=/settings");
+        window.location.href = "/login?next=/settings";
       });
   }, []);
 
@@ -92,7 +92,7 @@ export default function SettingsPage() {
       setLngInput(d.salon.longitude !== null ? String(d.salon.longitude) : "");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = ownerPath("/login");
+        window.location.href = "/login";
         return;
       }
       setNotice({ kind: "error", text: (e as Error).message });
@@ -210,7 +210,7 @@ export default function SettingsPage() {
       const res = await ownerFetch<{ kiosk_url: string; kiosk_path: string }>(url, { body: {} });
       const resolved = res.kiosk_url.startsWith("http")
         ? res.kiosk_url
-        : `${window.location.origin}${ownerPath(res.kiosk_path)}`;
+        : `${window.location.origin}${res.kiosk_path}`;
       setKioskUrlOnce(resolved);
       setNotice({ kind: "ok", text: "New reception kiosk link generated. Copy it now — it is stored hashed and shown only once." });
       await load();
@@ -296,6 +296,11 @@ export default function SettingsPage() {
                 : "When set, customers are automatically prompted to review your salon after earning a badge (1 review per customer; +1 stamp / 1/4 badge after you verify it)."}
             </p>
             <p className="muted small" style={{ marginTop: 0 }}>
+              {data.salon.salon_code && (
+                <>
+                  Salon Code: <strong className="mono">{data.salon.salon_code}</strong> •{" "}
+                </>
+              )}
               Email: <strong>{data.salon.email || "—"}</strong>{" "}
               <span className={data.salon.email_verified ? "pill ok" : "pill warn"}>
                 {data.salon.email_verified ? "Verified" : "Unverified"}

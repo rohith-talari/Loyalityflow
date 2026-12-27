@@ -47,6 +47,7 @@ from .models import (
 from .rate_limit import check_rate_limit, client_ip, rate_limit
 from .security import (
     constant_time_equal,
+    format_salon_code,
     generate_onboarding_token,
     hash_ip,
     new_otp_code,
@@ -56,7 +57,7 @@ from .security import (
     token_hash,
     verify_onboarding_token,
 )
-from .sms import deliver_sms, normalize_phone, sms_provider_status
+from .sms import deliver_sms, get_last_sms_error, normalize_phone, sms_provider_status
 from .tasks import get_last_otp_error, send_otp_email
 
 customer_auth = Blueprint("customer_auth", __name__, url_prefix="/api/customer/auth")
@@ -564,6 +565,8 @@ def _create_and_send_otp(
         salon_name=salon.name,
         purpose=purpose,
         ttl_minutes=max(1, ttl // 60),
+        reply_to=salon.reply_to_email or salon.email,
+        salon_code=format_salon_code(salon.id),
     )
     return delivered, ttl
 
@@ -1330,11 +1333,15 @@ def start_request_code():
 
     raw_salon_id = data.get("salon_id")
     salon_name = "LoyaltyFlow"
+    salon_reply_to = None
+    salon_code = None
     if raw_salon_id:
         salon = _get_active_salon(raw_salon_id)
         if not salon:
             return _fail("Valid salon_id is required", 404)
         salon_name = salon.name
+        salon_reply_to = salon.reply_to_email or salon.email
+        salon_code = format_salon_code(salon.id)
 
     allowed, msg, status = _enforce_otp_request_limits("start", email)
     if not allowed:
@@ -1363,6 +1370,8 @@ def start_request_code():
         salon_name=salon_name,
         purpose="login",
         ttl_minutes=max(1, ttl // 60),
+        reply_to=salon_reply_to,
+        salon_code=salon_code,
     )
     if not delivered:
         return _otp_delivery_failure()
@@ -1707,11 +1716,13 @@ def phone_request_code():
     )
     redis_client.set(resend_key, "1", ex=resend_secs)
 
+    s_code = format_salon_code(salon.id)
     try:
         sent = deliver_sms(
             to=phone,
             text=f"Your verification code is {code}. Expires in {max(1, ttl // 60)} minutes.",
             salon_name=salon.name,
+            salon_code=s_code,
             include_opt_out=False,
         )
     except Exception as exc:
@@ -1721,7 +1732,12 @@ def phone_request_code():
     if not sent:
         redis_client.delete(otp_key)
         redis_client.delete(resend_key)
-        return _fail("Could not send the SMS verification code right now. Please try again later.", 502, "sms_send_failed")
+        _sms_code, sms_detail = get_last_sms_error()
+        return _fail(
+            f"Could not send the SMS verification code right now ({sms_detail or 'provider error'}).",
+            502,
+            "sms_send_failed",
+        )
 
     record_audit(
         "customer.phone_otp_requested",

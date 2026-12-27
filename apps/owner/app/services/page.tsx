@@ -1,7 +1,6 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { API, ApiError, ownerFetch, ownerUpload } from "../../lib/api";
-import { ownerPath } from "../../lib/paths";
 import { OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
@@ -57,6 +56,7 @@ type UpdateItem = {
 };
 
 type UpdatePreview = {
+  salon_code?: string;
   from_name: string;
   from_email: string;
   reply_to: string | null;
@@ -70,6 +70,7 @@ type UpdatePreview = {
   global_marketing_remaining: number;
   otp_reserved_daily: number;
   email_provider: { provider: string; configured: boolean };
+  sms_provider?: { provider: string; configured: boolean };
   salon_email_verified: boolean;
 };
 
@@ -109,7 +110,7 @@ export default function ServicesPage() {
         setSalonId(isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
       })
       .catch(() => {
-        window.location.href = ownerPath("/login?next=/services");
+        window.location.href = "/login?next=/services";
       });
   }, []);
 
@@ -127,7 +128,7 @@ export default function ServicesPage() {
       setUpdates(updRes.items);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = ownerPath("/login?next=/services");
+        window.location.href = "/login?next=/services";
         return;
       }
       setNote({ kind: "error", text: (e as Error).message });
@@ -283,6 +284,7 @@ export default function ServicesPage() {
     try {
       const res = await ownerFetch<{
         delivery: { queued: number; sent: number; sms_sent: number; suppressed: number; failed: number; deferred?: number };
+        sms_provider?: { provider: string; configured: boolean };
       }>(`/api/salons/${encodeURIComponent(salonId)}/updates`, {
         body: {
           title: updateTitle,
@@ -296,9 +298,13 @@ export default function ServicesPage() {
       setUpdateBody("");
       setPreview(null);
       const deferredMsg = res.delivery.deferred ? `, ${res.delivery.deferred} queued for quota` : "";
+      const smsWarn =
+        sendSms && res.sms_provider && !res.sms_provider.configured
+          ? " (SMS provider not configured on server yet — set Twilio or SMS_WEBHOOK_URL.)"
+          : "";
       setNote({
-        kind: "ok",
-        text: `Update posted! Sent ${res.delivery.sent} (${res.delivery.sms_sent} SMS), failed ${res.delivery.failed}${deferredMsg}.`,
+        kind: res.delivery.failed > 0 && res.delivery.sent === 0 ? "error" : "ok",
+        text: `Update posted! Sent ${res.delivery.sent} (${res.delivery.sms_sent} SMS), failed ${res.delivery.failed}${deferredMsg}.${smsWarn}`,
       });
       await load();
     } catch (err) {
@@ -748,7 +754,7 @@ export default function ServicesPage() {
             {preview && (
               <div className="panel" style={{ borderColor: "var(--accent-amber)", margin: "12px 0" }}>
                 <p className="eyebrow" style={{ marginBottom: 4 }}>
-                  Email Preview
+                  Update Preview{preview.salon_code ? ` · ${preview.salon_code}` : ""}
                 </p>
                 <p className="small" style={{ margin: "2px 0" }}>
                   <strong>From:</strong> {preview.from_name} &lt;{preview.from_email}&gt;
@@ -769,6 +775,11 @@ export default function ServicesPage() {
                   Salon daily left: {preview.salon_remaining_today}/{preview.salon_daily_limit} · Shared update quota left:{" "}
                   {preview.global_marketing_remaining} ({preview.otp_reserved_daily} reserved for login codes)
                 </p>
+                {sendSms && preview.sms_provider && !preview.sms_provider.configured && (
+                  <p className="small" style={{ color: "var(--danger-text)", margin: "8px 0 0" }}>
+                    SMS is not configured on this server yet — set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER (or SMS_WEBHOOK_URL) for real SMS delivery.
+                  </p>
+                )}
                 {!preview.salon_email_verified && (
                   <p className="small" style={{ color: "var(--accent-amber)", margin: "8px 0 0" }}>
                     Note: your salon email is not verified yet.

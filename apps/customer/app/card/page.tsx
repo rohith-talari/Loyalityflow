@@ -9,6 +9,7 @@ type CardData = {
   customer_id: string;
   member_code: string;
   salon_id: string;
+  salon_code?: string;
   salon: string;
   google_review_url?: string | null;
   google_review_direct?: boolean;
@@ -165,7 +166,10 @@ export default function CardPage() {
       {card && (
         <>
           <section className="card">
-            <p className="eyebrow">{card.salon}</p>
+            <p className="eyebrow">
+              {card.salon}
+              {card.salon_code ? ` · ${card.salon_code}` : ""}
+            </p>
             <h2>{card.name}</h2>
             <div className="row" style={{ justifyContent: "center", gap: 8, margin: "8px 0 4px" }}>
               <span className="pill mono" title="Show or tell this ID to salon staff to verify">

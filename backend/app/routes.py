@@ -23,7 +23,7 @@ from .qr_service import (
     salon_today,
 )
 from .rate_limit import rate_limit
-from .security import constant_time_equal, generate_kiosk_token, token_hash, verify_kiosk_token
+from .security import constant_time_equal, format_salon_code, generate_kiosk_token, token_hash, verify_kiosk_token
 
 api = Blueprint("api", __name__, url_prefix="/api")
 
@@ -86,6 +86,7 @@ def salon_public(salon_id):
     return jsonify(
         {
             "salon_id": str(salon.id),
+            "salon_code": format_salon_code(salon.id),
             "name": salon.name,
             "timezone": salon.timezone,
             "cooldown_hours": salon.cooldown_hours,
@@ -165,6 +166,7 @@ def _build_display_qr_response(salon: Salon):
     return jsonify(
         {
             "salon_id": str(salon.id),
+            "salon_code": format_salon_code(salon.id),
             "salon_name": salon.name,
             "local_date": row.local_date.isoformat(),
             "status": row.status,
