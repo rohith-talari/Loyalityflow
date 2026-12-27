@@ -361,7 +361,7 @@ export default function ProfilePage() {
             </div>
             <div className="row" style={{ marginTop: 14 }}>
               <Link className="button secondary" href="/my-salons" style={{ flex: 1 }}>
-                My Salons
+                My Cards
               </Link>
               <Link className="button secondary" href="/history" style={{ flex: 1 }}>
                 History

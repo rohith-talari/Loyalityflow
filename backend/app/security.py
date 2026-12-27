@@ -109,6 +109,29 @@ def verify_kiosk_token(secret_key: str, token: str) -> dict | None:
         return None
 
 
+def _onboarding_serializer(secret_key: str) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(secret_key, salt="loyaltyflow-verified-email-onboarding")
+
+
+def generate_onboarding_token(secret_key: str, email: str, salon_id: str | None = None) -> str:
+    """Issue a short-lived signed token proving ownership of email after OTP verification."""
+    return _onboarding_serializer(secret_key).dumps(
+        {"email": email.strip().lower(), "sid": str(salon_id) if salon_id else None}
+    )
+
+
+def verify_onboarding_token(secret_key: str, token: str, max_age_seconds: int = 900) -> dict | None:
+    if not token or len(token) > 1024:
+        return None
+    try:
+        data = _onboarding_serializer(secret_key).loads(token, max_age=max_age_seconds)
+        if not isinstance(data, dict) or not data.get("email"):
+            return None
+        return data
+    except (BadSignature, SignatureExpired):
+        return None
+
+
 def compute_webhook_signature(secret: str, raw_body: bytes) -> str:
     return hmac.new(secret.encode("utf-8"), raw_body, hashlib.sha256).hexdigest()
 

@@ -15,6 +15,11 @@ def create_app(config_override: dict | None = None, *, redis_client=None) -> Fla
     app.config.from_object(Config)
     if config_override:
         app.config.update(config_override)
+    if (
+        str(app.config.get("SQLALCHEMY_DATABASE_URI", "")).startswith("sqlite")
+        and not (config_override and "SQLALCHEMY_ENGINE_OPTIONS" in config_override)
+    ):
+        app.config["SQLALCHEMY_ENGINE_OPTIONS"] = {}
 
     # Reject wildcard origins when credentials are enabled.
     origins = app.config.get("FRONTEND_ORIGINS", [])

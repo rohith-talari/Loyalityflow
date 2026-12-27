@@ -196,6 +196,9 @@ export default function ScanPage() {
   const [missingQr, setMissingQr] = useState(false);
   const [statusMsg, setStatusMsg] = useState("Checking your account…");
   const [busy, setBusy] = useState(true);
+  const [joiningSalon, setJoiningSalon] = useState(false);
+  const [needsJoinSalon, setNeedsJoinSalon] = useState(false);
+  const [targetSalonInfo, setTargetSalonInfo] = useState<{ name: string; reward_name?: string; stamps_required?: number } | null>(null);
   const [friendlyError, setFriendlyError] = useState<FriendlyError | null>(null);
   const [result, setResult] = useState<ScanResult | null>(null);
   const [wasNewSignup, setWasNewSignup] = useState(false);
@@ -203,16 +206,35 @@ export default function ScanPage() {
   const [reviewStatusOverride, setReviewStatusOverride] = useState<ReviewStatus>(undefined);
   const autoAttempted = useRef(false);
   const attemptKeyRef = useRef<string>("");
+  const actionLockRef = useRef(false);
 
   const attemptStamp = useCallback(async (sid: string, tok: string) => {
+    if (actionLockRef.current) return;
+    actionLockRef.current = true;
     setBusy(true);
+    setNeedsJoinSalon(false);
     setFriendlyError(null);
     setResult(null);
     setStatusMsg("Checking your account…");
     savePendingScan(sid, tok);
 
     try {
-      await customerFetch("/api/customer/auth/me");
+      const [me, pub] = await Promise.all([
+        customerFetch<{ has_salon_card?: boolean | null }>(
+          `/api/customer/auth/me?compact=1&salon=${encodeURIComponent(sid)}`
+        ),
+        customerFetch<{ name: string; reward_name: string; stamps_required: number }>(
+          `/api/salons/${encodeURIComponent(sid)}/public`,
+          { skipRefresh: true }
+        ).catch(() => null),
+      ]);
+      if (pub) setTargetSalonInfo(pub);
+      if (me.has_salon_card === false) {
+        setNeedsJoinSalon(true);
+        setBusy(false);
+        actionLockRef.current = false;
+        return;
+      }
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         const ref = readPendingRef(sid);
@@ -223,6 +245,7 @@ export default function ScanPage() {
       }
       setFriendlyError(mapApiError(e, false));
       setBusy(false);
+      actionLockRef.current = false;
       return;
     }
 
@@ -239,6 +262,7 @@ export default function ScanPage() {
         actionLabel: "Try again",
       });
       setBusy(false);
+      actionLockRef.current = false;
       return;
     }
 
@@ -254,6 +278,7 @@ export default function ScanPage() {
     } catch (geoErr) {
       setFriendlyError(mapGeolocationError(geoErr as GeolocationPositionError));
       setBusy(false);
+      actionLockRef.current = false;
       return;
     }
 
@@ -277,6 +302,12 @@ export default function ScanPage() {
       clearJustSignedUp();
       setResult(data);
     } catch (e) {
+      if (e instanceof ApiError && e.code === "not_joined_salon") {
+        setNeedsJoinSalon(true);
+        setBusy(false);
+        actionLockRef.current = false;
+        return;
+      }
       if (e instanceof ApiError && (e.status === 410 || e.code === "qr_expired" || e.code === "cooldown_active")) {
         clearPendingScan();
         clearJustSignedUp();
@@ -287,8 +318,33 @@ export default function ScanPage() {
       setFriendlyError(mapApiError(e, justSignedUp));
     } finally {
       setBusy(false);
+      actionLockRef.current = false;
     }
   }, []);
+
+  const joinThisSalonAndStamp = useCallback(async () => {
+    if (actionLockRef.current || !salonId) return;
+    actionLockRef.current = true;
+    setJoiningSalon(true);
+    setFriendlyError(null);
+    try {
+      const ref = readPendingRef(salonId);
+      await customerFetch("/api/customer/auth/join-salon", {
+        body: {
+          salon_id: salonId,
+          ...(ref ? { ref } : {}),
+        },
+      });
+      setNeedsJoinSalon(false);
+      setJoiningSalon(false);
+      actionLockRef.current = false;
+      await attemptStamp(salonId, qrToken);
+    } catch (e) {
+      setJoiningSalon(false);
+      actionLockRef.current = false;
+      setFriendlyError(mapApiError(e, false));
+    }
+  }, [attemptStamp, qrToken, salonId]);
 
   useEffect(() => {
     const p = new URLSearchParams(window.location.search);
@@ -358,7 +414,30 @@ export default function ScanPage() {
         </section>
       )}
 
-      {!missingQr && !busy && friendlyError && (
+      {!missingQr && !busy && needsJoinSalon && (
+        <section className="card" role="status" aria-live="polite">
+          <p className="eyebrow">Welcome back</p>
+          <h2>Join {targetSalonInfo?.name ?? "this salon"}</h2>
+          <p className="muted small" style={{ margin: "10px 0 18px" }}>
+            You&apos;re already signed in. Tap once to start a separate stamp card here — earn{" "}
+            <strong>{targetSalonInfo?.reward_name ?? "a free reward"}</strong> after{" "}
+            <strong>{targetSalonInfo?.stamps_required ?? 8}</strong> visits.
+          </p>
+          <button
+            type="button"
+            className="button lg"
+            disabled={joiningSalon}
+            onClick={() => void joinThisSalonAndStamp()}
+          >
+            {joiningSalon ? "Joining…" : "Join this salon & collect stamp"}
+          </button>
+          <Link className="button secondary lg" href="/my-salons" style={{ marginTop: 10 }}>
+            My Cards
+          </Link>
+        </section>
+      )}
+
+      {!missingQr && !busy && !needsJoinSalon && friendlyError && (
         <section className="card" role="alert">
           <p className="eyebrow">{friendlyError.eyebrow}</p>
           <h2>{friendlyError.title}</h2>

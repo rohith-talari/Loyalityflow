@@ -54,7 +54,7 @@ class Staff(db.Model):
     __tablename__ = "staff"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
     salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
-    email = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    email = db.Column(db.String(255), nullable=False, unique=True)
     full_name = db.Column(db.String(160), nullable=False, default="")
     role = db.Column(db.String(24), nullable=False, default="staff")
     is_active = db.Column(db.Boolean, nullable=False, default=True)
@@ -77,7 +77,7 @@ class StaffCredential(db.Model):
     __tablename__ = "staff_credentials"
     staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="CASCADE"), primary_key=True)
     salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=True, index=True)
-    email = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    email = db.Column(db.String(255), nullable=False, unique=True)
     password_hash = db.Column(db.String(255), nullable=False)
     password_changed_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
     updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
@@ -123,7 +123,7 @@ class CustomerAccount(db.Model):
 
     __tablename__ = "customer_accounts"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
-    email = db.Column(db.String(255), nullable=False, unique=True, index=True)
+    email = db.Column(db.String(255), nullable=False, unique=True)
     display_name = db.Column(db.String(160), nullable=False, default="")
     email_verified_at = db.Column(UTCDateTime(), nullable=True)
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
@@ -135,7 +135,7 @@ class Customer(db.Model):
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
     salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
     account_id = db.Column(GUID(), db.ForeignKey("customer_accounts.id", ondelete="SET NULL"), nullable=True, index=True)
-    member_code = db.Column(db.String(40), nullable=False, unique=True, index=True)
+    member_code = db.Column(db.String(40), nullable=False, unique=True)
     display_name = db.Column(db.String(160), nullable=False)
     # SHA-256 hash of a high-entropy opaque token carried in the customer's QR/card link.
     member_token_hash = db.Column(db.String(64), nullable=False, unique=True)
@@ -148,6 +148,15 @@ class Customer(db.Model):
     updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
 
     __table_args__ = (
+        db.UniqueConstraint("salon_id", "id", name="uq_customers_salon_id_id"),
+        db.Index(
+            "uq_customers_salon_account",
+            "salon_id",
+            "account_id",
+            unique=True,
+            postgresql_where=text("account_id IS NOT NULL"),
+            sqlite_where=text("account_id IS NOT NULL"),
+        ),
         CheckConstraint("stamps_balance >= 0", name="ck_customers_stamps_nonneg"),
         CheckConstraint("lifetime_stamps >= 0", name="ck_customers_lifetime_nonneg"),
         CheckConstraint("token_version >= 1", name="ck_customers_token_version"),
@@ -189,6 +198,14 @@ class CustomerProfile(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint("salon_id", "email", name="uq_customer_profile_salon_email"),
+        db.Index(
+            "uq_customer_profiles_salon_account",
+            "salon_id",
+            "account_id",
+            unique=True,
+            postgresql_where=text("account_id IS NOT NULL"),
+            sqlite_where=text("account_id IS NOT NULL"),
+        ),
         CheckConstraint("referred_by IS NULL OR referred_by <> customer_id", name="ck_no_self_referral"),
     )
 
@@ -404,7 +421,7 @@ class Reward(db.Model):
     source_visit_id = db.Column(GUID(), db.ForeignKey("visits.id"), nullable=True, index=True)
     source_type = db.Column(db.String(24), nullable=False, default="visit")
     reward_name = db.Column(db.String(160), nullable=False)
-    redemption_code = db.Column(db.String(24), nullable=False, unique=True, index=True)
+    redemption_code = db.Column(db.String(24), nullable=False, unique=True)
     redemption_token_hash = db.Column(db.String(64), nullable=False, unique=True)
     status = db.Column(db.String(16), nullable=False, default="available")
     expires_at = db.Column(UTCDateTime(), nullable=False)
@@ -502,6 +519,14 @@ class AuditLog(db.Model):
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
 
     __table_args__ = (
+        db.Index(
+            "ix_audit_logs_phone_verify_lookup",
+            "salon_id",
+            "entity_type",
+            "entity_id",
+            "event_type",
+            "created_at",
+        ),
         CheckConstraint("actor_type IN ('staff','customer','system','webhook')", name="ck_audit_actor_type"),
     )
 

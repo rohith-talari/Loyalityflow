@@ -673,13 +673,17 @@ def scan_to_stamp_atomic(
                     },
                 )
 
-        prior_stamped_count = db.session.execute(
-            select(func.count(Visit.id)).where(
-                Visit.customer_id == locked_cust.id,
-                Visit.salon_id == salon.id,
-                Visit.status == "stamped",
-            )
-        ).scalar_one()
+        prior_stamped_count = (
+            db.session.execute(
+                select(func.count(Visit.id)).where(
+                    Visit.customer_id == locked_cust.id,
+                    Visit.salon_id == salon.id,
+                    Visit.status == "stamped",
+                )
+            ).scalar_one()
+            if potential_referrer_id is not None
+            else 0
+        )
 
         visit = Visit(
             id=uuid.uuid4(),

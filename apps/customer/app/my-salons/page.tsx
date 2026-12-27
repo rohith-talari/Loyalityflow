@@ -64,10 +64,10 @@ export default function MySalonsPage() {
   const hasActiveCard = Boolean(data?.active_salon_id);
 
   return (
-    <CustomerShell title="MY SALONS" showNav={hasActiveCard}>
+    <CustomerShell title="MY CARDS" showNav={hasActiveCard}>
       <p className="eyebrow">Your Memberships</p>
       <h1 className="title">
-        My <em>salons.</em>
+        My <em>cards.</em>
       </h1>
       {data && (
         <p className="subtitle" style={{ marginTop: -4 }}>
@@ -80,7 +80,7 @@ export default function MySalonsPage() {
           {error}
         </p>
       )}
-      {!data && !error && <LoadingPanel text="Loading your salons…" />}
+      {!data && !error && <LoadingPanel text="Loading your cards…" />}
 
       {data && data.salons.length === 0 && (
         <section className="panel empty-state">

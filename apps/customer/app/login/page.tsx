@@ -1,5 +1,5 @@
 "use client";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { customerFetch, readPendingScan, savePendingScan } from "../../lib/api";
 import { CustomerShell, friendlyAuthError } from "../../lib/ui";
@@ -18,6 +18,7 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     const q = new URLSearchParams(window.location.search);
@@ -46,6 +47,8 @@ export default function LoginPage() {
 
   async function requestCode(e: FormEvent) {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setBusy(true);
     setError("");
     setNotice("");
@@ -71,11 +74,14 @@ export default function LoginPage() {
       setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
     }
   }
 
   async function verifyCode(e: FormEvent) {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
     setBusy(true);
     setError("");
     try {
@@ -106,6 +112,7 @@ export default function LoginPage() {
       setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
     }
   }
 
@@ -209,7 +216,8 @@ export default function LoginPage() {
       ) : (
         <form className="panel" onSubmit={verifyCode}>
           <p className="small muted" style={{ marginTop: 0 }}>
-            Enter the code sent to <strong>{maskedEmail}</strong>.
+            Enter the code sent to <strong>{maskedEmail}</strong>. Check your Spam or Promotions folder if it does not
+            arrive within 1 minute.
           </p>
           <label htmlFor="l-code">
             6-digit code

@@ -74,7 +74,15 @@ class Config:
     )
     SQLALCHEMY_TRACK_MODIFICATIONS = False
     SQLALCHEMY_ENGINE_OPTIONS = (
-        {"pool_pre_ping": True, "pool_recycle": 300}
+        {
+            "pool_pre_ping": _bool("DB_POOL_PRE_PING", True),
+            "pool_size": _int("DB_POOL_SIZE", 5),
+            "max_overflow": _int("DB_MAX_OVERFLOW", 5),
+            "pool_timeout": _int("DB_POOL_TIMEOUT", 10),
+            "pool_recycle": _int("DB_POOL_RECYCLE_SECONDS", 240),
+            # prepare_threshold=0 keeps psycopg3 compatible with Neon/PgBouncer transaction pooling + SET LOCAL RLS.
+            "connect_args": {"connect_timeout": _int("DB_CONNECT_TIMEOUT", 5), "prepare_threshold": 0},
+        }
         if not SQLALCHEMY_DATABASE_URI.startswith("sqlite")
         else {}
     )

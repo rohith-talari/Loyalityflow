@@ -82,6 +82,7 @@ def salon_public(salon_id):
     ttl_min = qr_rotation_minutes()
     cust_base = _customer_base_url()
     join_url = f"{cust_base}/join?salon={salon.id}" if cust_base else None
+    include_qr = str(request.args.get("include_qr") or "").strip() in {"1", "true", "yes"}
     return jsonify(
         {
             "salon_id": str(salon.id),
@@ -97,7 +98,7 @@ def salon_public(salon_id):
             "reward_validity_days": program.reward_validity_days if program else 30,
             "referral_bonus_stamps": program.referral_bonus_stamps if program else 1,
             "join_url": join_url,
-            "join_qr_data_url": qr_png_data_uri(join_url) if join_url else None,
+            "join_qr_data_url": (qr_png_data_uri(join_url) if (include_qr and join_url) else None),
         }
     )
 
@@ -352,10 +353,12 @@ def salon_revoke_kiosk_link(salon_id):
 @rate_limit(30, 60, prefix="customer_scan")
 def customer_scan():
     """Authenticated customer scans the active 60-min salon QR with browser geolocation to receive a stamp immediately."""
-    from .customer_auth import current_customer
+    from .customer_auth import current_account, current_customer
+    from .db_rls import customer_belongs_to_account
 
     customer = current_customer()
-    if not customer:
+    account = getattr(g, "current_account", None) or (None if customer else current_account())
+    if not customer and not account:
         err_msg = getattr(g, "customer_auth_error", None)
         if err_msg and "CSRF" in err_msg:
             return error(err_msg, 403, "csrf_failed")
@@ -363,14 +366,40 @@ def customer_scan():
 
     data = request.get_json(silent=True) or {}
     raw_salon_id = data.get("salon_id")
+    switched_salon = False
+    salon = None
     if raw_salon_id not in (None, ""):
         try:
             target_sid = UUID(str(raw_salon_id))
         except (ValueError, TypeError):
             return error("salon_id and qr_token are required", 400, "missing_qr")
-        if target_sid != customer.salon_id:
-            return error("Your account belongs to a different salon", 403, "salon_mismatch")
-    salon = get_salon(customer.salon_id)
+        if not customer or target_sid != customer.salon_id:
+            # Resolve unified account ownership across salons before rejecting.
+            acct = account or current_account(enforce_csrf=False)
+            if not acct:
+                return error("Your account belongs to a different salon", 403, "salon_mismatch")
+            other_cid = customer_belongs_to_account(acct.id, target_sid)
+            if not other_cid:
+                return error(
+                    "Join this salon to start your card here.",
+                    409,
+                    "not_joined_salon",
+                    {"salon_id": str(target_sid)},
+                )
+            set_tenant_context(target_sid)
+            customer = db.session.get(Customer, other_cid)
+            if not customer or not customer.is_active:
+                return error("Join this salon to start your card here.", 409, "not_joined_salon", {"salon_id": str(target_sid)})
+            salon = get_salon(target_sid)
+            account = acct
+            switched_salon = True
+        else:
+            salon = getattr(g, "current_salon", None) or get_salon(customer.salon_id)
+    elif customer:
+        salon = getattr(g, "current_salon", None) or get_salon(customer.salon_id)
+    else:
+        return error("salon_id and qr_token are required", 400, "missing_qr")
+
     qr_token = str(data.get("qr_token") or data.get("token") or data.get("daily_token") or "").strip()
     if not salon or not qr_token:
         return error("salon_id and qr_token are required", 400, "missing_qr")
@@ -389,6 +418,19 @@ def customer_scan():
             accuracy_meters=data.get("accuracy_meters"),
             idempotency_key=idem_key,
         )
+        if switched_salon:
+            from .customer_auth import _issue_customer_access_jwt, _issue_customer_refresh_jwt, _set_customer_cookies
+            from .security import new_token
+
+            body["switched_salon"] = True
+            resp = jsonify(body)
+            resp.status_code = status
+            access_jwt = _issue_customer_access_jwt(customer=customer, account=account)
+            refresh_jwt, _ = _issue_customer_refresh_jwt(customer=customer, account=account)
+            csrf_token = new_token(18)
+            db.session.commit()
+            _set_customer_cookies(resp, access_jwt, refresh_jwt, csrf_token)
+            return resp
         return jsonify(body), status
     except LoyaltyError as exc:
         return error(exc.message, exc.status, exc.code, exc.extra)

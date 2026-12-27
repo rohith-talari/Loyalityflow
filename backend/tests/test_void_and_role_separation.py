@@ -3,7 +3,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from app.extensions import db
 from app.loyalty_service import scan_to_stamp_atomic
-from app.models import AuditLog, Customer, CustomerBadge, ReferralAward, Reward
+from app.models import AuditLog, Customer, CustomerBadge, ReferralAward, Reward, Visit
 from app.qr_service import ensure_daily_qr
 
 
@@ -123,14 +123,16 @@ def test_strict_role_and_tenant_separation(app, client, make_salon, make_staff, 
     for path in ("/api/customer/card", "/api/customer/badges", "/api/customer/rewards", "/api/customer/history", "/api/customer/auth/me"):
         assert client.get(path, headers=owner1_h).status_code == 401, path
 
-    # Customer from Salon Alpha cannot stamp Salon Beta's QR
+    # Customer from Salon Alpha cannot stamp Salon Beta's QR without joining Salon Beta first
     _, tok_s2 = ensure_daily_qr(s2)
     cross_scan = client.post(
         "/api/customer/scan",
         headers=cust1_h,
         json={"salon_id": str(s2.id), "qr_token": tok_s2, "latitude": 12.9716, "longitude": 77.5946},
     )
-    assert cross_scan.status_code == 403
+    assert cross_scan.status_code == 409
+    assert cross_scan.get_json()["code"] == "not_joined_salon"
+    assert Visit.query.filter_by(salon_id=s2.id).count() == 0
 
     # Salon Alpha owner cannot see Salon Beta data
     assert client.get(f"/api/salons/{s2.id}/checkins", headers=owner1_h).status_code == 403

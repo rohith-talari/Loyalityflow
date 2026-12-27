@@ -1,5 +1,5 @@
 "use client";
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   clearPendingRef,
@@ -21,12 +21,18 @@ type SalonPublic = {
   privacy_policy_version: string;
 };
 
+type Step = "email" | "code" | "details";
+
 export default function JoinPage() {
+  const [step, setStep] = useState<Step>("email");
   const [salonId, setSalonId] = useState("");
   const [qrToken, setQrToken] = useState("");
   const [salon, setSalon] = useState<SalonPublic | null>(null);
-  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [maskedEmail, setMaskedEmail] = useState("");
+  const [code, setCode] = useState("");
+  const [onboardingToken, setOnboardingToken] = useState("");
+  const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
   const [birthday, setBirthday] = useState("");
   const [todayIso, setTodayIso] = useState("");
@@ -35,12 +41,10 @@ export default function JoinPage() {
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [marketingOk, setMarketingOk] = useState(false);
   const [smsOk, setSmsOk] = useState(false);
-  const [codeSent, setCodeSent] = useState(false);
-  const [maskedEmail, setMaskedEmail] = useState("");
-  const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const submitLockRef = useRef(false);
 
   useEffect(() => {
     setTodayIso(new Date().toISOString().slice(0, 10));
@@ -58,36 +62,22 @@ export default function JoinPage() {
     if (explicitSalon && explicitToken) savePendingScan(explicitSalon, explicitToken);
     if (explicitSalon && urlRef) savePendingRef(explicitSalon, urlRef);
 
-    const init = async () => {
-      const sid = explicitSalon;
-      if (!sid) {
-        setError("Scan the QR code at your salon's counter to join.");
-        return;
-      }
-      setSalonId(sid);
-      if (explicitToken) savePendingScan(sid, explicitToken);
-      try {
-        const d = await customerFetch<SalonPublic>(`/api/salons/${encodeURIComponent(sid)}/public`, {
-          skipRefresh: true,
-        });
-        setSalon(d);
-      } catch (e) {
-        setError(friendlyAuthError(e));
-      }
-    };
-    void init();
+    if (!explicitSalon) {
+      setError("Scan the QR code at your salon's counter to join.");
+      return;
+    }
+    setSalonId(explicitSalon);
+    customerFetch<SalonPublic>(`/api/salons/${encodeURIComponent(explicitSalon)}/public`, {
+      skipRefresh: true,
+    })
+      .then((d) => setSalon(d))
+      .catch((e) => setError(friendlyAuthError(e)));
   }, []);
 
-  const loginParams = new URLSearchParams();
-  if (salonId) loginParams.set("salon", salonId);
-  if (qrToken) loginParams.set("token", qrToken);
-  const loginHref = loginParams.toString() ? `/login?${loginParams.toString()}` : "/login";
-
   const phoneDigits = phone.replace(/\D/g, "").length;
-  const formReady =
+  const detailsReady =
     Boolean(salonId) &&
     name.trim().length > 0 &&
-    email.trim().includes("@") &&
     phoneDigits >= 10 &&
     phoneDigits <= 15 &&
     Boolean(birthday) &&
@@ -95,6 +85,81 @@ export default function JoinPage() {
 
   async function requestCode(e: FormEvent) {
     e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await customerFetch<{ email_masked: string }>("/api/customer/auth/start/request-code", {
+        skipRefresh: true,
+        body: {
+          email: email.trim(),
+          ...(salonId ? { salon_id: salonId } : {}),
+        },
+      });
+      setMaskedEmail(res.email_masked);
+      setStep("code");
+      setNotice(`We sent a 6-digit code to ${res.email_masked}.`);
+    } catch (err) {
+      setError(friendlyAuthError(err));
+    } finally {
+      setBusy(false);
+      submitLockRef.current = false;
+    }
+  }
+
+  async function verifyCode(e: FormEvent) {
+    e.preventDefault();
+    if (submitLockRef.current) return;
+    submitLockRef.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const res = await customerFetch<{
+        status: "existing" | "new";
+        welcome_back?: boolean;
+        has_salon_card?: boolean | null;
+        onboarding_token?: string;
+        salons?: { salon_id: string }[];
+      }>("/api/customer/auth/start/verify-code", {
+        skipRefresh: true,
+        body: {
+          email: email.trim(),
+          code: code.trim(),
+          ...(salonId ? { salon_id: salonId } : {}),
+        },
+      });
+
+      if (res.status === "existing") {
+        setNotice("Welcome back! Opening your card…");
+        const saved = readPendingScan();
+        const targetSalon = salonId || saved?.salonId || "";
+        const targetToken = qrToken || saved?.qrToken || "";
+        if (targetSalon && targetToken) {
+          savePendingScan(targetSalon, targetToken);
+          window.location.replace(`/scan?salon=${encodeURIComponent(targetSalon)}&token=${encodeURIComponent(targetToken)}`);
+          return;
+        }
+        window.location.replace((res.salons?.length ?? 0) > 1 ? "/my-salons" : "/card");
+        return;
+      }
+
+      if (res.onboarding_token) setOnboardingToken(res.onboarding_token);
+      setStep("details");
+      setNotice("Email verified! Add your details below to finish your card.");
+    } catch (err) {
+      setError(friendlyAuthError(err));
+    } finally {
+      setBusy(false);
+      submitLockRef.current = false;
+    }
+  }
+
+  async function completeSignup(e: FormEvent) {
+    e.preventDefault();
+    if (submitLockRef.current) return;
     if (phoneDigits < 10 || phoneDigits > 15) {
       setError("Enter a valid phone number (10 to 15 digits, include country code if outside India).");
       return;
@@ -103,16 +168,17 @@ export default function JoinPage() {
       setError("Enter your date of birth so you can receive birthday rewards.");
       return;
     }
+    submitLockRef.current = true;
     setBusy(true);
     setError("");
     setNotice("");
     try {
-      const res = await customerFetch<{ email_masked: string }>("/api/customer/auth/signup/request-code", {
+      await customerFetch("/api/customer/auth/start/complete", {
         skipRefresh: true,
         body: {
+          onboarding_token: onboardingToken || undefined,
           salon_id: salonId,
           name: name.trim(),
-          email: email.trim(),
           phone: phone.trim(),
           birthday,
           ref: refCode.trim() || undefined,
@@ -121,25 +187,6 @@ export default function JoinPage() {
           sms_ok: smsOk && Boolean(phone.trim()),
         },
       });
-      setMaskedEmail(res.email_masked);
-      setCodeSent(true);
-      setNotice(`We sent a 6-digit code to ${res.email_masked}.`);
-    } catch (err) {
-      setError(friendlyAuthError(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function verifyCode(e: FormEvent) {
-    e.preventDefault();
-    setBusy(true);
-    setError("");
-    try {
-      await customerFetch("/api/customer/auth/verify-code", {
-        skipRefresh: true,
-        body: { salon_id: salonId, email, code: code.trim(), purpose: "signup" },
-      });
       const saved = readPendingScan();
       const targetSalon = salonId || saved?.salonId || "";
       const targetToken = qrToken || saved?.qrToken || "";
@@ -147,14 +194,15 @@ export default function JoinPage() {
       if (targetSalon && targetToken) {
         savePendingScan(targetSalon, targetToken);
         markJustSignedUp();
-        window.location.href = `/scan?salon=${encodeURIComponent(targetSalon)}&token=${encodeURIComponent(targetToken)}`;
+        window.location.replace(`/scan?salon=${encodeURIComponent(targetSalon)}&token=${encodeURIComponent(targetToken)}`);
         return;
       }
-      window.location.href = "/card";
+      window.location.replace("/card");
     } catch (err) {
       setError(friendlyAuthError(err));
     } finally {
       setBusy(false);
+      submitLockRef.current = false;
     }
   }
 
@@ -162,7 +210,15 @@ export default function JoinPage() {
     <CustomerShell title="JOIN" brandName={salon?.name} showNav={false}>
       <p className="eyebrow">{salon?.name ?? "Welcome"}</p>
       <h1 className="title">
-        Start your <em>stamp card.</em>
+        {step === "details" ? (
+          <>
+            Finish your <em>stamp card.</em>
+          </>
+        ) : (
+          <>
+            Start or open your <em>card.</em>
+          </>
+        )}
       </h1>
 
       <div className="reward-banner">
@@ -182,7 +238,7 @@ export default function JoinPage() {
           {notice}
         </p>
       )}
-      {refCode.trim() && !codeSent && (
+      {refCode.trim() && step !== "code" && (
         <p className="toast ok" role="status">
           Invite code <strong className="mono">{refCode.trim().toUpperCase()}</strong> applied — your friend gets a bonus
           stamp after your first scan.
@@ -194,8 +250,82 @@ export default function JoinPage() {
         </p>
       )}
 
-      {!codeSent ? (
+      {step === "email" && (
         <form className="panel" onSubmit={requestCode}>
+          <p className="small muted" style={{ marginTop: 0 }}>
+            Enter your email — we&apos;ll send a 6-digit code. No password needed.
+          </p>
+          <label htmlFor="j-email">
+            Email address
+            <input
+              id="j-email"
+              className="field"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              maxLength={255}
+              required
+              autoComplete="email"
+              autoFocus
+              placeholder="alex@example.com"
+            />
+          </label>
+          <button className="button lg" disabled={busy || !salonId || !email.trim().includes("@")}>
+            {busy ? "Sending code…" : "Send 6-digit code"}
+          </button>
+          <p className="muted small" style={{ textAlign: "center", marginBottom: 0, marginTop: 14 }}>
+            Have an old card link?{" "}
+            <Link href="/login?mode=claim" className="inline-link">
+              Claim old card
+            </Link>
+          </p>
+        </form>
+      )}
+
+      {step === "code" && (
+        <form className="panel" onSubmit={verifyCode}>
+          <p className="small muted" style={{ marginTop: 0 }}>
+            Enter the code sent to <strong>{maskedEmail}</strong>. Check your Spam or Promotions folder if it does not
+            arrive within 1 minute, or go back to double-check your email.
+          </p>
+          <label htmlFor="j-code">
+            6-digit code
+            <input
+              id="j-code"
+              className="field mono"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+              placeholder="123456"
+              required
+              autoFocus
+              style={{ fontSize: 24, letterSpacing: "0.24em", textAlign: "center" }}
+            />
+          </label>
+          <button className="button lg" disabled={busy || code.length !== 6}>
+            {busy ? "Verifying…" : "Verify & continue"}
+          </button>
+          <button
+            type="button"
+            className="button secondary lg"
+            style={{ marginTop: 10 }}
+            disabled={busy}
+            onClick={() => {
+              setStep("email");
+              setCode("");
+              setError("");
+            }}
+          >
+            Back / change email
+          </button>
+        </form>
+      )}
+
+      {step === "details" && (
+        <form className="panel" onSubmit={completeSignup}>
           <label htmlFor="j-name">
             Your name
             <input
@@ -206,21 +336,8 @@ export default function JoinPage() {
               maxLength={160}
               required
               autoComplete="name"
+              autoFocus
               placeholder="Alex Morgan"
-            />
-          </label>
-          <label htmlFor="j-email">
-            Email (we send your verification code here)
-            <input
-              id="j-email"
-              className="field"
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              maxLength={255}
-              required
-              autoComplete="email"
-              placeholder="alex@example.com"
             />
           </label>
           <label htmlFor="j-phone">
@@ -302,54 +419,8 @@ export default function JoinPage() {
             </label>
           </details>
 
-          <button className="button lg" disabled={busy || !formReady}>
-            {busy ? "Sending code…" : "Send 6-digit code"}
-          </button>
-
-          <p className="muted small" style={{ textAlign: "center", marginBottom: 0, marginTop: 14 }}>
-            Already have a card?{" "}
-            <Link href={loginHref} className="inline-link">
-              Log in
-            </Link>
-          </p>
-        </form>
-      ) : (
-        <form className="panel" onSubmit={verifyCode}>
-          <p className="small muted" style={{ marginTop: 0 }}>
-            Enter the code sent to <strong>{maskedEmail}</strong>. Check your Spam or Promotions folder if it does not
-            arrive within 1 minute, or go back to double-check your email.
-          </p>
-          <label htmlFor="j-code">
-            6-digit code
-            <input
-              id="j-code"
-              className="field mono"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              pattern="[0-9]{6}"
-              maxLength={6}
-              value={code}
-              onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
-              placeholder="123456"
-              required
-              autoFocus
-              style={{ fontSize: 24, letterSpacing: "0.24em", textAlign: "center" }}
-            />
-          </label>
-          <button className="button lg" disabled={busy || code.length !== 6}>
-            {busy ? "Verifying…" : qrToken ? "Verify & collect stamp" : "Verify & open card"}
-          </button>
-          <button
-            type="button"
-            className="button secondary lg"
-            style={{ marginTop: 10 }}
-            onClick={() => {
-              setCodeSent(false);
-              setCode("");
-              setError("");
-            }}
-          >
-            Back / change email
+          <button className="button lg" disabled={busy || !detailsReady}>
+            {busy ? "Creating card…" : qrToken ? "Finish & collect stamp" : "Finish & open card"}
           </button>
         </form>
       )}

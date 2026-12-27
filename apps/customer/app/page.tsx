@@ -118,7 +118,7 @@ export default function HomePage() {
           <p className="brut-hero-sub">Multi-Salon Loyalty, Menus &amp; Email Updates</p>
           <div className="brut-hero-ctas">
             <Link href="/login" className="brut-btn-white">
-              My Salons Login <span>↗</span>
+              My Cards Login <span>↗</span>
             </Link>
             <a href={`${OWNER_BASE_URL}/signup`} className="brut-btn-ghost">
               Register Your Salon
@@ -140,7 +140,7 @@ export default function HomePage() {
 
         <div className="brut-about-body">
           <p>
-            One verified email gives customers access to <strong style={{ color: "#ffffff" }}>My Salons</strong>—with
+            One verified email gives customers access to <strong style={{ color: "#ffffff" }}>My Cards</strong>—with
             separate cards, stamps, permanent badges, and service menus per salon. Owners get a full-screen reception QR
             (or revocable tablet kiosk link), menu photo-to-template conversion via OCR / Gemini Vision, haircut
             reminders, and Brevo email updates with per-salon one-click unsubscribe.
