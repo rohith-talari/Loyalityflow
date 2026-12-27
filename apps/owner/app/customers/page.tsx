@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, generateIdempotencyKey, ownerFetch } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { LoadingPanel, OwnerShell } from "../../lib/ui";
 
 type MeResponse = {
@@ -41,7 +42,7 @@ export default function CustomersPage() {
         setSalonId(res.user.role === "platform_admin" ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
       })
       .catch(() => {
-        window.location.href = "/login";
+        window.location.href = ownerPath("/login");
       });
   }, []);
 
@@ -53,7 +54,7 @@ export default function CustomersPage() {
       setItems(res.items);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = "/login";
+        window.location.href = ownerPath("/login");
         return;
       }
       setError((e as Error).message);

@@ -2,6 +2,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { OwnerShell } from "../../lib/ui";
 
 export default function LoginPage() {
@@ -32,12 +33,12 @@ export default function LoginPage() {
     try {
       const d = await ownerFetch<{ salon_id: string | null }>("/api/auth/login", { skipRefresh: true, body });
       const nextParam = new URLSearchParams(window.location.search).get("next");
-      if (nextParam && nextParam.startsWith("/")) {
-        window.location.href = nextParam;
+      if (nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")) {
+        window.location.href = ownerPath(nextParam);
       } else if (d.salon_id) {
-        window.location.href = `/dashboard?salonId=${encodeURIComponent(d.salon_id)}`;
+        window.location.href = ownerPath(`/dashboard?salonId=${encodeURIComponent(d.salon_id)}`);
       } else {
-        window.location.href = "/settings";
+        window.location.href = ownerPath("/settings");
       }
     } catch (err) {
       setError((err as Error).message);

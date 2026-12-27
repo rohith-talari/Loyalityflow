@@ -4,7 +4,10 @@ import Link from "next/link";
 import { HeroBackdrop } from "../components/HeroBackdrop";
 import { customerFetch } from "../lib/api";
 
-const OWNER_BASE_URL = (process.env.NEXT_PUBLIC_OWNER_APP_URL || "https://loyalityflow-owner.onrender.com").replace(/\/$/, "");
+const OWNER_BASE_URL = (
+  process.env.NEXT_PUBLIC_OWNER_APP_URL ||
+  (process.env.NEXT_PUBLIC_ON_VERCEL === "1" ? "/owner" : "https://loyalityflow-owner.onrender.com")
+).replace(/\/$/, "");
 
 export default function HomePage() {
   const [splitting, setSplitting] = useState(false);

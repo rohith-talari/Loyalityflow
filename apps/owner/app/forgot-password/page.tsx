@@ -2,6 +2,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { OwnerShell } from "../../lib/ui";
 
 export default function ForgotPasswordPage() {
@@ -55,7 +56,7 @@ export default function ForgotPasswordPage() {
         skipRefresh: true,
         body: { email, code: code.trim(), new_password: newPassword },
       });
-      window.location.href = "/login?reason=reset";
+      window.location.href = ownerPath("/login?reason=reset");
     } catch (err) {
       setNotice({ kind: "error", text: (err as Error).message });
       setBusy(false);

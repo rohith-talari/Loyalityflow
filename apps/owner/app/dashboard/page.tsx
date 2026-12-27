@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, ownerFetch } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { LoadingPanel, OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
@@ -71,7 +72,7 @@ export default function DashboardPage() {
         setSalonId(chosen);
       })
       .catch(() => {
-        window.location.href = "/login";
+        window.location.href = ownerPath("/login");
       });
   }, []);
 
@@ -89,7 +90,7 @@ export default function DashboardPage() {
       setError("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = "/login";
+        window.location.href = ownerPath("/login");
         return;
       }
       setError((e as Error).message);
@@ -107,7 +108,7 @@ export default function DashboardPage() {
 
   async function logout() {
     await ownerFetch("/api/auth/logout", { body: {}, skipRefresh: true }).catch(() => {});
-    window.location.href = "/login";
+    window.location.href = ownerPath("/login");
   }
 
   return (

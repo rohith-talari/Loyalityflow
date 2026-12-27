@@ -2,6 +2,7 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { LoadingPanel, OwnerShell } from "../../lib/ui";
 
 type MeResponse = {
@@ -39,7 +40,7 @@ export default function VerifyEmailPage() {
         }
       })
       .catch(() => {
-        window.location.href = "/login?next=/verify-email";
+        window.location.href = ownerPath("/login?next=/verify-email");
       });
   }, []);
 
@@ -73,7 +74,7 @@ export default function VerifyEmailPage() {
     setNotice(null);
     try {
       await ownerFetch("/api/auth/email/verify-code", { body: { code } });
-      window.location.href = "/dashboard";
+      window.location.href = ownerPath("/dashboard");
     } catch (err) {
       setNotice({ kind: "error", text: (err as Error).message });
       setBusy(false);

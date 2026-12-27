@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
+import { ownerPath } from "../lib/paths";
 
 const SLIDES = [
-  { src: "/images/hero-1.jpg", alt: "Dark luxury hair salon interior with backlit arched mirrors", pos: "50% 45%" },
-  { src: "/images/hero-2.jpg", alt: "Stylist blow-drying client hair inside warm salon", pos: "50% 24%" },
-  { src: "/images/hero-3.jpg", alt: "Gold brushes, shears, and matte black styling tools flat-lay", pos: "50% 50%" },
+  { src: ownerPath("/images/hero-1.jpg"), alt: "Dark luxury hair salon interior with backlit arched mirrors", pos: "50% 45%" },
+  { src: ownerPath("/images/hero-2.jpg"), alt: "Stylist blow-drying client hair inside warm salon", pos: "50% 24%" },
+  { src: ownerPath("/images/hero-3.jpg"), alt: "Gold brushes, shears, and matte black styling tools flat-lay", pos: "50% 50%" },
 ] as const;
 
 const SLIDE_INTERVAL_MS = 6500;

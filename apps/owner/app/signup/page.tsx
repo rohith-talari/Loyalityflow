@@ -2,6 +2,7 @@
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
 
 export default function SignupPage() {
@@ -89,7 +90,7 @@ export default function SignupPage() {
           password: f.get("password"),
         },
       });
-      window.location.href = "/verify-email?from=signup";
+      window.location.href = ownerPath("/verify-email?from=signup");
     } catch (err) {
       setError((err as Error).message);
       setBusy(false);

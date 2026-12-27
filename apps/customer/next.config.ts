@@ -1,12 +1,19 @@
 import path from "path";
 import type { NextConfig } from "next";
 
+const onVercel = process.env.VERCEL === "1";
+
 const nextConfig: NextConfig = {
-  output: "standalone",
+  ...(onVercel ? {} : { output: "standalone" as const }),
   outputFileTracingRoot: path.join(__dirname),
   reactStrictMode: true,
   poweredByHeader: false,
+  env: {
+    NEXT_PUBLIC_ON_VERCEL: onVercel ? "1" : "",
+  },
   async rewrites() {
+    // On Vercel Services, top-level vercel.json routes /api/* directly to the backend service.
+    if (onVercel) return [];
     const api = process.env.API_PROXY_URL?.replace(/\/$/, "");
     if (!api) return [];
     // Strict allowlist: never proxy owner/staff/admin endpoints through the customer origin.

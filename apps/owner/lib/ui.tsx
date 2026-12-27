@@ -1,14 +1,15 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
+import { ownerPath } from "./paths";
 
 function ownerBgForPath(pathname: string): string {
-  if (pathname === "/dashboard") return "/images/hero-1.jpg";
-  if (pathname === "/services") return "/images/hero-3.jpg";
+  if (pathname === "/dashboard") return ownerPath("/images/hero-1.jpg");
+  if (pathname === "/services") return ownerPath("/images/hero-3.jpg");
   if (pathname === "/customers" || pathname === "/feed" || pathname === "/rewards") {
-    return "/images/bg-wash.jpg";
+    return ownerPath("/images/bg-wash.jpg");
   }
-  return "/images/bg-auth.jpg";
+  return ownerPath("/images/bg-auth.jpg");
 }
 
 export function OwnerShell({

@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { API, ApiError, ownerFetch } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { formatCountdown } from "../../lib/ui";
 
 type DisplayData = {
@@ -50,7 +51,7 @@ export default function DisplayPage() {
         setReady(true);
       })
       .catch(() => {
-        window.location.href = "/login?next=/display";
+        window.location.href = ownerPath("/login?next=/display");
       });
   }, []);
 
@@ -76,7 +77,7 @@ export default function DisplayPage() {
       setError("");
     } catch (e) {
       if (!kioskToken && e instanceof ApiError && e.status === 401) {
-        window.location.href = "/login?next=/display";
+        window.location.href = ownerPath("/login?next=/display");
         return;
       }
       setError((e as Error).message || "Unable to refresh QR. Retrying…");
@@ -144,7 +145,7 @@ export default function DisplayPage() {
   return (
     <div className="kiosk-screen">
       <div className="page-bg kiosk-bg" aria-hidden="true">
-        <img src="/images/hero-1.jpg" alt="" className="page-bg-img" decoding="async" />
+        <img src={ownerPath("/images/hero-1.jpg")} alt="" className="page-bg-img" decoding="async" />
       </div>
       {!isFullscreen && (
         <div className="kiosk-controls no-print">

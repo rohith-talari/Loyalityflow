@@ -1,6 +1,11 @@
 // Minimal safe PWA service worker: never caches /api/* responses or auth state.
-const CACHE_NAME = "lf-owner-shell-v1";
-const SHELL_ASSETS = ["/icons/icon-192.png", "/icons/icon-512.png", "/icons/apple-touch-icon.png"];
+const CACHE_NAME = "lf-owner-shell-v2";
+const SCOPE_PATH = new URL(self.registration.scope).pathname.replace(/\/$/, "");
+const SHELL_ASSETS = [
+  `${SCOPE_PATH}/icons/icon-192.png`,
+  `${SCOPE_PATH}/icons/icon-512.png`,
+  `${SCOPE_PATH}/icons/apple-touch-icon.png`,
+];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(

@@ -92,15 +92,22 @@ class Config:
     CELERY_RESULT_BACKEND = os.environ.get("CELERY_RESULT_BACKEND", REDIS_URL)
     CELERY_BEAT_SCHEDULE_FILENAME = os.environ.get("CELERY_BEAT_SCHEDULE_FILENAME", "/tmp/celerybeat-schedule")
 
-    PUBLIC_FRONTEND_BASE_URL = os.environ.get("PUBLIC_FRONTEND_BASE_URL", "").rstrip("/")
+    _VERCEL = _bool("VERCEL", False)
+    _VERCEL_HOST = (os.environ.get("VERCEL_PROJECT_PRODUCTION_URL") or os.environ.get("VERCEL_URL") or "").strip().rstrip("/")
+    _VERCEL_ORIGIN = f"https://{_VERCEL_HOST}" if (_VERCEL and _VERCEL_HOST and "://" not in _VERCEL_HOST) else ""
+
+    PUBLIC_FRONTEND_BASE_URL = (os.environ.get("PUBLIC_FRONTEND_BASE_URL") or _VERCEL_ORIGIN).rstrip("/")
     PUBLIC_CUSTOMER_BASE_URL = (
         os.environ.get("PUBLIC_CUSTOMER_BASE_URL") or PUBLIC_FRONTEND_BASE_URL
     ).rstrip("/")
     PUBLIC_OWNER_BASE_URL = (
-        os.environ.get("PUBLIC_OWNER_BASE_URL") or PUBLIC_FRONTEND_BASE_URL
+        os.environ.get("PUBLIC_OWNER_BASE_URL")
+        or (f"{PUBLIC_FRONTEND_BASE_URL}/owner" if (_VERCEL and PUBLIC_FRONTEND_BASE_URL) else PUBLIC_FRONTEND_BASE_URL)
     ).rstrip("/")
-    PUBLIC_API_BASE_URL = os.environ.get("PUBLIC_API_BASE_URL", "").rstrip("/")
-    FRONTEND_ORIGINS = _origins(os.environ.get("FRONTEND_ORIGINS", "http://localhost:3000"))
+    PUBLIC_API_BASE_URL = (os.environ.get("PUBLIC_API_BASE_URL") or _VERCEL_ORIGIN).rstrip("/")
+    FRONTEND_ORIGINS = _origins(
+        os.environ.get("FRONTEND_ORIGINS") or (_VERCEL_ORIGIN if _VERCEL_ORIGIN else "http://localhost:3000")
+    )
 
     PENDING_SESSION_SECONDS = _int("PENDING_SESSION_SECONDS", 60)
     SALON_QR_TTL_MINUTES = _int(
@@ -174,8 +181,9 @@ class Config:
 
     # Logging & reverse proxy
     LOG_LEVEL = os.environ.get("LOG_LEVEL", "INFO").upper()
-    TRUST_PROXY_COUNT = _int("TRUST_PROXY_COUNT", 0)
-    MAX_CONTENT_LENGTH = 8 * 1024 * 1024  # 8 MiB request body cap (menu photo uploads capped at 5 MiB)
+    TRUST_PROXY_COUNT = _int("TRUST_PROXY_COUNT", 1 if _VERCEL else 0)
+    # Vercel Serverless Functions enforce a 4.5 MB request body limit.
+    MAX_CONTENT_LENGTH = (4 if _VERCEL else 8) * 1024 * 1024
 
     @classmethod
     def validate_for_runtime(cls, app_config) -> None:

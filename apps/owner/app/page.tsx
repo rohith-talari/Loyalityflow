@@ -3,8 +3,12 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { HeroBackdrop } from "../components/HeroBackdrop";
 import { ownerFetch } from "../lib/api";
+import { ownerPath } from "../lib/paths";
 
-const CUSTOMER_BASE_URL = (process.env.NEXT_PUBLIC_CUSTOMER_APP_URL || "https://loyalityflow-customer.onrender.com").replace(/\/$/, "");
+const CUSTOMER_BASE_URL = (
+  process.env.NEXT_PUBLIC_CUSTOMER_APP_URL ??
+  (process.env.NEXT_PUBLIC_ON_VERCEL === "1" ? "" : "https://loyalityflow-customer.onrender.com")
+).replace(/\/$/, "");
 
 export default function OwnerHomePage() {
   const [splitting, setSplitting] = useState(false);
@@ -14,8 +18,8 @@ export default function OwnerHomePage() {
     ownerFetch<{ user: { salon_id: string | null } }>("/api/auth/me", { skipRefresh: true })
       .then((res) => {
         window.location.href = res.user.salon_id
-          ? `/dashboard?salonId=${encodeURIComponent(res.user.salon_id)}`
-          : "/dashboard";
+          ? ownerPath(`/dashboard?salonId=${encodeURIComponent(res.user.salon_id)}`)
+          : ownerPath("/dashboard");
       })
       .catch(() => {});
 

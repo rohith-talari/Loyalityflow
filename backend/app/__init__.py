@@ -55,7 +55,12 @@ def create_app(config_override: dict | None = None, *, redis_client=None) -> Fla
     if redis_client is not None:
         app.extensions["redis"] = redis_client
     else:
-        app.extensions["redis"] = Redis.from_url(app.config["REDIS_URL"], decode_responses=True)
+        app.extensions["redis"] = Redis.from_url(
+            app.config["REDIS_URL"],
+            decode_responses=True,
+            socket_connect_timeout=5,
+            socket_timeout=5,
+        )
 
     # Ensure models are imported before migrations/create_all.
     from . import models  # noqa: F401

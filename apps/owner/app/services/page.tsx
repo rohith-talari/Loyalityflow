@@ -1,6 +1,7 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import { API, ApiError, ownerFetch, ownerUpload } from "../../lib/api";
+import { ownerPath } from "../../lib/paths";
 import { OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
@@ -108,7 +109,7 @@ export default function ServicesPage() {
         setSalonId(isAdmin ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
       })
       .catch(() => {
-        window.location.href = "/login?next=/services";
+        window.location.href = ownerPath("/login?next=/services");
       });
   }, []);
 
@@ -126,7 +127,7 @@ export default function ServicesPage() {
       setUpdates(updRes.items);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = "/login?next=/services";
+        window.location.href = ownerPath("/login?next=/services");
         return;
       }
       setNote({ kind: "error", text: (e as Error).message });
