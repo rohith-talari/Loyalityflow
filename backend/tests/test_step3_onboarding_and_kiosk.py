@@ -9,7 +9,7 @@ from app.security import token_hash
 
 
 def test_salon_registration_requires_address_and_location_and_verifies_email(app, client):
-    # Missing address or GPS -> 400
+    # Missing address -> 400
     missing_addr = client.post(
         "/api/auth/register",
         json={
@@ -22,27 +22,23 @@ def test_salon_registration_requires_address_and_location_and_verifies_email(app
     )
     assert missing_addr.status_code == 400
 
-    missing_loc = client.post(
-        "/api/auth/register",
-        json={
-            "salon_name": "Bloom Spa",
-            "address": "12 MG Road, Bengaluru",
-            "email": "bloom@spa.test",
-            "password": "StrongPassword123!",
-        },
-    )
-    assert missing_loc.status_code == 400
-
-    # Valid registration creates salon (unverified), stores hashed code in owner_email_codes & sends 6-digit OTP
+    # Valid registration without client GPS auto-geocodes in the backend (unverified until OTP)
     codes = []
-    with patch("app.auth.send_otp_email", side_effect=lambda **kw: (codes.append(kw["code"]), True)[1]):
+    with patch(
+        "app.geocoding.geocode_address",
+        return_value={
+            "latitude": 12.9716,
+            "longitude": 77.5946,
+            "precision": "exact",
+            "provider": "nominatim",
+            "display_name": "12 MG Road, Bengaluru",
+        },
+    ), patch("app.auth.send_otp_email", side_effect=lambda **kw: (codes.append(kw["code"]), True)[1]):
         reg = client.post(
             "/api/auth/register",
             json={
                 "salon_name": "Bloom Spa",
                 "address": "12 MG Road, Bengaluru",
-                "latitude": 12.9716,
-                "longitude": 77.5946,
                 "timezone": "Asia/Kolkata",
                 "email": "owner@bloom.test",
                 "password": "StrongPassword123!",
@@ -50,6 +46,9 @@ def test_salon_registration_requires_address_and_location_and_verifies_email(app
         )
     assert reg.status_code == 201, reg.get_json()
     body = reg.get_json()
+    assert body["salon_name"] == "Bloom Spa"
+    assert body["location_detected"] is True
+    assert body["location_precision"] == "exact"
     assert body["needs_email_verification"] is True
     assert body["email_verified"] is False
     assert body["verification_sent"] is True
@@ -58,6 +57,8 @@ def test_salon_registration_requires_address_and_location_and_verifies_email(app
     sid = uuid.UUID(body["salon_id"])
     owner_h = {"Authorization": f"Bearer {body['access_token']}"}
     salon = db.session.get(Salon, sid)
+    assert abs(salon.latitude - 12.9716) < 1e-4
+    assert abs(salon.longitude - 77.5946) < 1e-4
     assert salon.address == "12 MG Road, Bengaluru"
     assert salon.email == "owner@bloom.test"
     assert salon.email_verified_at is None

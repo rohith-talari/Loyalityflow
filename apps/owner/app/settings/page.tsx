@@ -3,7 +3,6 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, ownerFetch, ownerLoginUrl, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
-import { LocationPicker } from "../../components/LocationPicker";
 
 type MeResponse = {
   user: { id: string; email: string; role: string; salon_id: string | null };
@@ -63,8 +62,6 @@ export default function SettingsPage() {
   const [salonId, setSalonId] = useState("");
   const [data, setData] = useState<SettingsData | null>(null);
   const [addressInput, setAddressInput] = useState("");
-  const [latInput, setLatInput] = useState("");
-  const [lngInput, setLngInput] = useState("");
   const [radiusInput, setRadiusInput] = useState(100);
   const [kioskUrlOnce, setKioskUrlOnce] = useState("");
   const [kioskCopied, setKioskCopied] = useState(false);
@@ -96,8 +93,6 @@ export default function SettingsPage() {
       const d = await ownerFetch<SettingsData>(`/api/salons/${encodeURIComponent(salonId)}/settings`);
       setData(d);
       setAddressInput(d.salon.address || "");
-      setLatInput(d.salon.latitude !== null ? String(d.salon.latitude) : "");
-      setLngInput(d.salon.longitude !== null ? String(d.salon.longitude) : "");
       setRadiusInput(d.salon.geofence_radius_meters || 100);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -119,31 +114,43 @@ export default function SettingsPage() {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     try {
-      await ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/settings`, {
-        method: "PATCH",
-        body: {
-          name: f.get("name"),
-          address: addressInput.trim(),
-          timezone: f.get("timezone"),
-          cooldown_hours: Number(f.get("cooldown_hours")),
-          geofence_radius_meters: Number(f.get("geofence_radius_meters")),
-          latitude: latInput.trim() === "" ? null : Number(latInput),
-          longitude: lngInput.trim() === "" ? null : Number(lngInput),
-          stamps_required: Number(f.get("stamps_required")),
-          reward_name: f.get("reward_name"),
-          reward_validity_days: Number(f.get("reward_validity_days")),
-          referral_bonus_stamps: Number(f.get("referral_bonus_stamps")),
-          birthday_emails_enabled: f.get("birthday_emails_enabled") === "on",
-          winback_emails_enabled: f.get("winback_emails_enabled") === "on",
-          service_reminders_enabled: f.get("service_reminders_enabled") === "on",
-          sms_reminders_enabled: f.get("sms_reminders_enabled") === "on",
-          winback_days: Number(f.get("winback_days")),
-          email_from_name: f.get("email_from_name"),
-          reply_to_email: f.get("reply_to_email"),
-          ...(data?.salon.google_review_supported ? { google_review_url: String(f.get("google_review_url") || "").trim() } : {}),
-        },
-      });
-      setNotice({ kind: "ok", text: "Settings saved." });
+      const nextName = String(f.get("name") || "").trim();
+      const res = await ownerFetch<{ ok: boolean; location_detected?: boolean; location_precision?: string | null }>(
+        `/api/salons/${encodeURIComponent(salonId)}/settings`,
+        {
+          method: "PATCH",
+          body: {
+            name: nextName,
+            address: addressInput.trim(),
+            timezone: f.get("timezone"),
+            cooldown_hours: Number(f.get("cooldown_hours")),
+            geofence_radius_meters: Number(f.get("geofence_radius_meters")),
+            stamps_required: Number(f.get("stamps_required")),
+            reward_name: f.get("reward_name"),
+            reward_validity_days: Number(f.get("reward_validity_days")),
+            referral_bonus_stamps: Number(f.get("referral_bonus_stamps")),
+            birthday_emails_enabled: f.get("birthday_emails_enabled") === "on",
+            winback_emails_enabled: f.get("winback_emails_enabled") === "on",
+            service_reminders_enabled: f.get("service_reminders_enabled") === "on",
+            sms_reminders_enabled: f.get("sms_reminders_enabled") === "on",
+            winback_days: Number(f.get("winback_days")),
+            email_from_name: f.get("email_from_name"),
+            reply_to_email: f.get("reply_to_email"),
+            ...(data?.salon.google_review_supported ? { google_review_url: String(f.get("google_review_url") || "").trim() } : {}),
+          },
+        }
+      );
+      if (salonId && nextName) {
+        try {
+          sessionStorage.setItem(`lf_brand_${salonId.replace(/-/g, "").toLowerCase()}`, nextName);
+        } catch {}
+      }
+      const locMsg = res.location_precision === "exact"
+        ? " Location updated accurately from address."
+        : res.location_precision === "approx"
+          ? " Approximate location detected from address."
+          : "";
+      setNotice({ kind: "ok", text: `Settings saved.${locMsg}` });
       await load();
     } catch (err) {
       setNotice({ kind: "error", text: (err as Error).message });
@@ -333,17 +340,11 @@ export default function SettingsPage() {
                 ))}
               </datalist>
             </label>
-            <LocationPicker
-              latitude={latInput}
-              longitude={lngInput}
-              radiusMeters={radiusInput}
-              disabled={!isOwner}
-              onChange={(nextLat, nextLng) => {
-                setLatInput(nextLat);
-                setLngInput(nextLng);
-              }}
-              onAddressDetected={(addr) => setAddressInput(addr)}
-            />
+            <p className="muted small" style={{ margin: "2px 0 14px" }}>
+              {data.salon.latitude !== null && data.salon.longitude !== null
+                ? "✓ Salon location detected automatically from your saved address."
+                : "Location will be detected automatically when you save a complete street address."}
+            </p>
             <div className="grid-2">
               <label htmlFor="st-rad">
                 Radius (meters)

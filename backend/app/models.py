@@ -635,3 +635,14 @@ class SalonGoogleReviewClick(db.Model):
     customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
     visit_id = db.Column(GUID(), db.ForeignKey("visits.id", ondelete="SET NULL"), nullable=True)
     clicked_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
+
+
+class SalonRegistryExport(db.Model):
+    """Host-only persisted CSV snapshot of registered salons (no passwords, tokens, or secrets)."""
+
+    __tablename__ = "salon_registry_exports"
+    id = db.Column(db.String(32), primary_key=True)
+    filename = db.Column(db.String(120), nullable=False, default="registered_salons.csv")
+    csv_content = db.Column(db.Text, nullable=False)
+    row_count = db.Column(db.Integer, nullable=False, default=0)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)

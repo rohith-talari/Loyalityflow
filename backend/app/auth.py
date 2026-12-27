@@ -639,9 +639,22 @@ def register():
         return fail("Enter a salon name, valid email, and password of 10 or more characters")
     if not 0 < len(address) <= 300:
         return fail("Enter your salon's full address (max 300 characters)")
-    coords = parse_coordinates(data.get("latitude"), data.get("longitude"))
-    if not coords:
-        return fail("Enter your salon's GPS location (latitude and longitude)")
+    raw_lat = data.get("latitude")
+    raw_lng = data.get("longitude")
+    coords = None
+    location_precision = None
+    if raw_lat not in (None, "") or raw_lng not in (None, ""):
+        coords = parse_coordinates(raw_lat, raw_lng)
+        if not coords:
+            return fail("Enter valid GPS coordinates (latitude and longitude)")
+        location_precision = "manual"
+    else:
+        from .geocoding import geocode_address
+
+        geo = geocode_address(address)
+        if geo:
+            coords = (geo["latitude"], geo["longitude"])
+            location_precision = geo["precision"]
     if not validate_timezone(tz_name):
         return fail("Invalid IANA timezone")
 
@@ -655,7 +668,8 @@ def register():
     salon.address = address
     salon.email = login_data[0]
     salon.email_verified_at = None
-    salon.latitude, salon.longitude = coords
+    if coords:
+        salon.latitude, salon.longitude = coords
     salon.email_from_name = salon_name[:120]
     salon.reply_to_email = login_data[0]
     staff = Staff(
@@ -699,6 +713,12 @@ def register():
         db.session.rollback()
         return fail("That email already has an account", 409)
     try:
+        from .salon_registry import refresh_salon_registry_csv
+
+        refresh_salon_registry_csv()
+    except Exception:
+        current_app.logger.warning("salon_registry_csv_refresh_failed", extra={"fields": {"salon_id": str(salon.id)}})
+    try:
         ensure_daily_qr(salon)
     except Exception:
         current_app.logger.warning("daily_qr_warmup_failed", extra={"fields": {"salon_id": str(salon.id)}})
@@ -707,6 +727,9 @@ def register():
         staff,
         status=201,
         extra={
+            "salon_name": salon.name,
+            "location_detected": bool(coords),
+            "location_precision": location_precision,
             "verification_sent": delivered,
             "email_masked": _mask_email(login_data[0]),
             "expires_in_seconds": ttl,
@@ -821,6 +844,12 @@ def owner_email_verify_code():
         metadata={"email_masked": _mask_email(row.email)},
     )
     db.session.commit()
+    try:
+        from .salon_registry import refresh_salon_registry_csv
+
+        refresh_salon_registry_csv()
+    except Exception:
+        current_app.logger.warning("salon_registry_csv_refresh_failed", extra={"fields": {"salon_id": str(salon.id)}})
     try:
         ensure_daily_qr(salon)
     except Exception:
@@ -1521,6 +1550,34 @@ def admin_list_salons():
     return jsonify({"items": items})
 
 
+@auth.get("/api/admin/salons/registry-csv")
+def admin_salon_registry_csv():
+    """Host-only persisted CSV snapshot of registered salons (never accessible to salon owners/customers)."""
+    from .salon_registry import get_salon_registry_csv
+
+    admin = require_platform_admin()
+    if not admin:
+        return fail("Platform admin access required", 403)
+    want_refresh = str(request.args.get("refresh") or "").strip().lower() in ("1", "true", "yes")
+    snap = get_salon_registry_csv(admin.id, refresh=want_refresh)
+    if not snap:
+        return fail("Registry CSV is unavailable", 404)
+    if str(request.args.get("format") or "").strip().lower() == "json":
+        return jsonify(
+            {
+                "filename": snap["filename"],
+                "row_count": snap["row_count"],
+                "updated_at": snap["updated_at"],
+            }
+        )
+    resp = make_response(snap["csv_content"])
+    resp.headers["Content-Type"] = "text/csv; charset=utf-8"
+    resp.headers["Content-Disposition"] = f'attachment; filename="{snap["filename"]}"'
+    resp.headers["X-Content-Type-Options"] = "nosniff"
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 @auth.patch("/api/admin/salons/<salon_id>")
 def admin_update_salon(salon_id):
     from .security import format_salon_code
@@ -1561,6 +1618,12 @@ def admin_update_salon(salon_id):
         metadata=changes,
     )
     db.session.commit()
+    try:
+        from .salon_registry import refresh_salon_registry_csv
+
+        refresh_salon_registry_csv()
+    except Exception:
+        current_app.logger.warning("salon_registry_csv_refresh_failed", extra={"fields": {"salon_id": str(salon.id)}})
     return jsonify(
         {
             "id": str(salon.id),
@@ -1596,10 +1659,19 @@ def admin_create_salon():
     raw_lat = data.get("latitude")
     raw_lng = data.get("longitude")
     coords = None
+    location_precision = None
     if raw_lat not in (None, "") or raw_lng not in (None, ""):
         coords = parse_coordinates(raw_lat, raw_lng)
         if not coords:
             return fail("Provide valid latitude and longitude coordinates")
+        location_precision = "manual"
+    elif address:
+        from .geocoding import geocode_address
+
+        geo = geocode_address(address)
+        if geo:
+            coords = (geo["latitude"], geo["longitude"])
+            location_precision = geo["precision"]
 
     cooldown = data.get("cooldown_hours", current_app.config["VISIT_COOLDOWN_HOURS"])
     if type(cooldown) is not int or not 0 <= cooldown <= 168:
@@ -1664,6 +1736,12 @@ def admin_create_salon():
         db.session.rollback()
         return fail("Owner email already exists", 409)
     try:
+        from .salon_registry import refresh_salon_registry_csv
+
+        refresh_salon_registry_csv()
+    except Exception:
+        current_app.logger.warning("salon_registry_csv_refresh_failed", extra={"fields": {"salon_id": str(salon.id)}})
+    try:
         ensure_daily_qr(salon)
     except Exception:
         current_app.logger.warning("daily_qr_warmup_failed", extra={"fields": {"salon_id": str(salon.id)}})
@@ -1675,6 +1753,8 @@ def admin_create_salon():
                 "name": salon.name,
                 "timezone": salon.timezone,
                 "owner_id": str(owner.id) if owner else None,
+                "location_detected": bool(coords),
+                "location_precision": location_precision,
             }
         ),
         201,
@@ -1844,11 +1924,14 @@ def update_salon_settings(salon_id):
             return fail("Salon name must be 1-160 characters")
         salon.name = name
         changes["name"] = name
+    address_changed = False
     if "address" in data:
         addr = str(data["address"] or "").strip()
         if len(addr) > 300:
             return fail("Address must be 300 characters or fewer")
-        salon.address = addr or None
+        new_addr = addr or None
+        address_changed = new_addr != salon.address
+        salon.address = new_addr
         changes["address"] = salon.address
     if "timezone" in data:
         tz_name = str(data["timezone"]).strip()
@@ -1862,7 +1945,9 @@ def update_salon_settings(salon_id):
             return fail("cooldown_hours must be an integer between 0 and 168")
         salon.cooldown_hours = val
         changes["cooldown_hours"] = val
-    if "latitude" in data or "longitude" in data:
+    location_precision = None
+    explicit_coords = "latitude" in data or "longitude" in data
+    if explicit_coords:
         raw_lat = data.get("latitude", salon.latitude)
         raw_lng = data.get("longitude", salon.longitude)
         if raw_lat in (None, "") and raw_lng in (None, ""):
@@ -1877,6 +1962,17 @@ def update_salon_settings(salon_id):
             salon.latitude, salon.longitude = coords
             changes["latitude"] = salon.latitude
             changes["longitude"] = salon.longitude
+            location_precision = "manual"
+    elif address_changed and salon.address:
+        from .geocoding import geocode_address
+
+        geo = geocode_address(salon.address)
+        if geo:
+            salon.latitude = geo["latitude"]
+            salon.longitude = geo["longitude"]
+            changes["latitude"] = salon.latitude
+            changes["longitude"] = salon.longitude
+            location_precision = geo["precision"]
     if "geofence_radius_meters" in data:
         val = data["geofence_radius_meters"]
         if type(val) is not int or not 10 <= val <= 5000:
@@ -1962,12 +2058,25 @@ def update_salon_settings(salon_id):
         metadata=changes,
     )
     db.session.commit()
+    try:
+        from .salon_registry import refresh_salon_registry_csv
+
+        refresh_salon_registry_csv()
+    except Exception:
+        current_app.logger.warning("salon_registry_csv_refresh_failed", extra={"fields": {"salon_id": str(salon.id)}})
     if "timezone" in changes:
         try:
             ensure_daily_qr(salon)
         except Exception:
             current_app.logger.warning("daily_qr_rotation_after_tz_change_failed")
-    return jsonify({"ok": True, "updated": changes})
+    return jsonify(
+        {
+            "ok": True,
+            "updated": changes,
+            "location_detected": salon.latitude is not None and salon.longitude is not None,
+            "location_precision": location_precision,
+        }
+    )
 
 
 @auth.post("/api/salons/<salon_id>/staff")

@@ -1,9 +1,8 @@
 "use client";
 import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ApiError, ownerFetch, ownerLogout, setTabSessionSlot } from "../../lib/api";
+import { API, ApiError, ownerFetch, ownerLogout, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
-import { LocationPicker } from "../../components/LocationPicker";
 
 type MeResponse = {
   user: { id: string; email: string; role: string; salon_id: string | null };
@@ -29,14 +28,26 @@ export default function AdminSalonsPage() {
   const [busy, setBusy] = useState(false);
   const [togglingId, setTogglingId] = useState("");
   const [address, setAddress] = useState("");
-  const [lat, setLat] = useState("");
-  const [lng, setLng] = useState("");
+  const [csvMeta, setCsvMeta] = useState<{ filename: string; row_count: number; updated_at: string | null } | null>(null);
+  const [csvBusy, setCsvBusy] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+
+  const loadCsvMeta = useCallback(async (refresh = false) => {
+    try {
+      const qs = refresh ? "?format=json&refresh=1" : "?format=json";
+      const meta = await ownerFetch<{ filename: string; row_count: number; updated_at: string | null }>(
+        `/api/admin/salons/registry-csv${qs}`,
+        { sessionSlot: "admin" }
+      );
+      setCsvMeta(meta);
+    } catch {}
+  }, []);
 
   const load = useCallback(async () => {
     try {
       const res = await ownerFetch<{ items: AdminSalon[] }>("/api/admin/salons", { sessionSlot: "admin" });
       setSalons(res.items || []);
+      void loadCsvMeta(false);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         window.location.href = "/login?next=/salons";
@@ -46,7 +57,37 @@ export default function AdminSalonsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadCsvMeta]);
+
+  async function downloadCsv(refresh = false) {
+    setCsvBusy(true);
+    setNotice(null);
+    try {
+      const qs = refresh ? "?refresh=1" : "";
+      const res = await fetch(`${API}/api/admin/salons/registry-csv${qs}`, {
+        credentials: "include",
+        headers: { "X-Salon-Session": "admin" },
+      });
+      if (!res.ok) {
+        throw new Error(`Could not download CSV (HTTP ${res.status})`);
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "registered_salons.csv";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      await loadCsvMeta(false);
+      setNotice({ kind: "ok", text: "Downloaded registered_salons.csv from database." });
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    } finally {
+      setCsvBusy(false);
+    }
+  }
 
   useEffect(() => {
     setTabSessionSlot("admin");
@@ -84,24 +125,18 @@ export default function AdminSalonsPage() {
     const ownerPass = String(f.get("owner_password") || "");
     if (addrVal) payload.address = addrVal;
     if (emailVal) payload.email = emailVal;
-    if (lat.trim() && lng.trim()) {
-      payload.latitude = Number(lat);
-      payload.longitude = Number(lng);
-    }
     if (ownerEmail) payload.owner_email = ownerEmail;
     if (ownerPass) payload.owner_password = ownerPass;
     try {
-      const res = await ownerFetch<{ id: string; salon_code?: string; name: string }>("/api/admin/salons", {
+      const res = await ownerFetch<{ id: string; salon_code?: string; name: string; location_detected?: boolean }>("/api/admin/salons", {
         sessionSlot: "admin",
         body: payload,
       });
       form.reset();
       setAddress("");
-      setLat("");
-      setLng("");
       setNotice({
         kind: "ok",
-        text: `Provisioned "${res.name}"${res.salon_code ? ` (${res.salon_code})` : ""}. It now has its own isolated DB tenant and rotating QR.`,
+        text: `Provisioned "${res.name}"${res.salon_code ? ` (${res.salon_code})` : ""}. ${res.location_detected ? "Location detected from address. " : ""}Saved to database CSV registry.`,
       });
       await load();
     } catch (err) {
@@ -198,6 +233,24 @@ export default function AdminSalonsPage() {
         </div>
       </div>
 
+      <div className="panel" style={{ marginBottom: 16 }}>
+        <div className="row between" style={{ gap: 10, flexWrap: "wrap", alignItems: "center" }}>
+          <div>
+            <strong style={{ fontSize: 14 }}>Registered Salons CSV (Database)</strong>
+            <p className="muted small" style={{ margin: "2px 0 0" }}>
+              {csvMeta
+                ? `${csvMeta.row_count} salon(s) saved in PostgreSQL (${csvMeta.filename})${csvMeta.updated_at ? ` · Updated ${new Date(csvMeta.updated_at).toLocaleString()}` : ""}.`
+                : "Host-only CSV snapshot stored securely in the database. Auto-updates on every salon registration and edit."}
+            </p>
+          </div>
+          <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+            <button type="button" className="button" disabled={csvBusy} onClick={() => void downloadCsv(true)}>
+              {csvBusy ? "Preparing…" : "Download Salons CSV"}
+            </button>
+          </div>
+        </div>
+      </div>
+
       {loading && <LoadingPanel text="Loading salons…" />}
 
       {!loading && salons.length === 0 && (
@@ -281,16 +334,9 @@ export default function AdminSalonsPage() {
             placeholder="Street address, area, city"
           />
         </label>
-        <LocationPicker
-          latitude={lat}
-          longitude={lng}
-          radiusMeters={100}
-          onChange={(nextLat, nextLng) => {
-            setLat(nextLat);
-            setLng(nextLng);
-          }}
-          onAddressDetected={(addr) => setAddress(addr)}
-        />
+        <p className="muted small" style={{ marginTop: -8, marginBottom: 14 }}>
+          Location is detected automatically on the server from the salon address.
+        </p>
         <div className="grid-2">
           <label htmlFor="ps-tz">
             Timezone

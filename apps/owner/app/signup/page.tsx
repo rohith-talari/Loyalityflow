@@ -3,14 +3,11 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
-import { LocationPicker } from "../../components/LocationPicker";
 
 export default function SignupPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [configError, setConfigError] = useState("");
   const [address, setAddress] = useState("");
-  const [lat, setLat] = useState("");
-  const [lng, setLng] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -31,28 +28,26 @@ export default function SignupPage() {
     setBusy(true);
     setError("");
     const f = new FormData(e.currentTarget);
-    const numLat = Number(lat);
-    const numLng = Number(lng);
-    if (!lat.trim() || !lng.trim() || !Number.isFinite(numLat) || !Number.isFinite(numLng) || (Math.abs(numLat) < 1e-6 && Math.abs(numLng) < 1e-6)) {
-      setError("Set your salon location using GPS, the map pin, or valid latitude and longitude.");
-      setBusy(false);
-      return;
-    }
+    const salonName = String(f.get("salon_name") || "").trim();
     try {
-      const res = await ownerFetch<{ salon_id: string | null; session_slot?: string }>("/api/auth/register", {
+      const res = await ownerFetch<{ salon_id: string | null; salon_name?: string; session_slot?: string }>("/api/auth/register", {
         skipRefresh: true,
         body: {
-          salon_name: f.get("salon_name"),
+          salon_name: salonName,
           address: address.trim(),
           full_name: f.get("full_name"),
           timezone: f.get("timezone"),
-          latitude: numLat,
-          longitude: numLng,
           email: f.get("email"),
           password: f.get("password"),
         },
       });
       setTabSessionSlot(res.session_slot || res.salon_id || "");
+      const registeredName = (res.salon_name || salonName).trim();
+      if (res.salon_id && registeredName) {
+        try {
+          sessionStorage.setItem(`lf_brand_${res.salon_id.replace(/-/g, "").toLowerCase()}`, registeredName);
+        } catch {}
+      }
       window.location.href = res.salon_id
         ? `/verify-email?from=signup&salonId=${encodeURIComponent(res.salon_id)}`
         : "/verify-email?from=signup";
@@ -106,19 +101,12 @@ export default function SignupPage() {
               required
               value={address}
               onChange={(e) => setAddress(e.target.value)}
-              placeholder="Tap 'Use my current location' or drag the pin to fill"
+              placeholder="Door no, street, area, city, pincode"
             />
           </label>
-          <LocationPicker
-            latitude={lat}
-            longitude={lng}
-            radiusMeters={100}
-            onChange={(nextLat, nextLng) => {
-              setLat(nextLat);
-              setLng(nextLng);
-            }}
-            onAddressDetected={(addr) => setAddress(addr)}
-          />
+          <p className="muted small" style={{ marginTop: -8, marginBottom: 14 }}>
+            We detect your salon&apos;s location automatically from this address.
+          </p>
           <label htmlFor="s-owner">
             Your name
             <input id="s-owner" className="field" name="full_name" maxLength={160} defaultValue="Owner" />

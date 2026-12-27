@@ -39,17 +39,71 @@ export function OwnerShell({
   const [menuOpen, setMenuOpen] = useState(false);
   const [sessions, setSessions] = useState<OwnerSessionInfo[]>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
+  const [resolvedBrand, setResolvedBrand] = useState<string>("");
 
   useEffect(() => {
     if (typeof window === "undefined") return;
     setAdminMode(new URLSearchParams(window.location.search).get("session") === "admin");
   }, [pathname]);
 
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const slot = salonId || resolveCurrentSlot();
+    const cacheKey = slot && slot !== "admin" ? `lf_brand_${slot.replace(/-/g, "").toLowerCase()}` : "";
+    if (brandName && brandName.trim()) {
+      const clean = brandName.trim();
+      setResolvedBrand(clean);
+      if (cacheKey) {
+        try {
+          sessionStorage.setItem(cacheKey, clean);
+        } catch {}
+      }
+      return;
+    }
+    if (!showNav || slot === "admin") {
+      setResolvedBrand("");
+      return;
+    }
+    if (cacheKey) {
+      try {
+        const cached = sessionStorage.getItem(cacheKey);
+        if (cached) {
+          setResolvedBrand(cached);
+          return;
+        }
+      } catch {}
+    }
+    let cancelled = false;
+    ownerSessions()
+      .then((list) => {
+        if (cancelled) return;
+        const normSlot = slot ? slot.replace(/-/g, "").toLowerCase() : "";
+        const match =
+          list.find((s) => s.slot === normSlot) ||
+          list.find((s) => s.salon_id && s.salon_id.replace(/-/g, "").toLowerCase() === normSlot) ||
+          (list.length === 1 && list[0].salon_id ? list[0] : undefined);
+        if (match?.salon_name) {
+          setResolvedBrand(match.salon_name);
+          const mk = match.salon_id ? `lf_brand_${match.salon_id.replace(/-/g, "").toLowerCase()}` : cacheKey;
+          if (mk) {
+            try {
+              sessionStorage.setItem(mk, match.salon_name);
+            } catch {}
+          }
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [brandName, salonId, showNav, pathname]);
+
   const qp = new URLSearchParams();
   if (salonId) qp.set("salonId", salonId);
   if (adminMode) qp.set("session", "admin");
   const q = qp.toString() ? `?${qp.toString()}` : "";
-  const displayBrand = brandName ? `${brandName.replace(/\.$/, "")}.` : "LoyaltyFlow.";
+  const effectiveBrand = (brandName && brandName.trim()) || resolvedBrand;
+  const displayBrand = effectiveBrand ? `${effectiveBrand.replace(/\.$/, "")}.` : "LoyaltyFlow.";
   const bgSrc = ownerBgForPath(pathname);
 
   async function toggleSwitcher() {
