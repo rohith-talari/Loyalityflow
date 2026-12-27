@@ -1,7 +1,6 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { ApiError, generateIdempotencyKey, ownerFetch } from "../../lib/api";
-import { ownerPath } from "../../lib/paths";
 import { LoadingPanel, OwnerShell } from "../../lib/ui";
 
 type MeResponse = {
@@ -30,6 +29,10 @@ type CustomerRow = {
 export default function CustomersPage() {
   const [salonId, setSalonId] = useState("");
   const [query, setQuery] = useState("");
+  const [verifyCode, setVerifyCode] = useState("");
+  const [verifying, setVerifying] = useState(false);
+  const [verifiedCustomer, setVerifiedCustomer] = useState<CustomerRow | null>(null);
+  const [verifyError, setVerifyError] = useState("");
   const [items, setItems] = useState<CustomerRow[] | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -42,7 +45,7 @@ export default function CustomersPage() {
         setSalonId(res.user.role === "platform_admin" ? req || res.salons[0]?.id || "" : res.user.salon_id || "");
       })
       .catch(() => {
-        window.location.href = ownerPath("/login");
+        window.location.href = "/login";
       });
   }, []);
 
@@ -54,7 +57,7 @@ export default function CustomersPage() {
       setItems(res.items);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = ownerPath("/login");
+        window.location.href = "/login";
         return;
       }
       setError((e as Error).message);
@@ -94,12 +97,80 @@ export default function CustomersPage() {
     }
   }
 
+  async function verifyMemberId(e: React.FormEvent) {
+    e.preventDefault();
+    if (!salonId || verifying) return;
+    const cleaned = verifyCode.replace(/\s+/g, "");
+    if (!cleaned) {
+      setVerifyError("Enter the customer's numeric ID.");
+      setVerifiedCustomer(null);
+      return;
+    }
+    setVerifying(true);
+    setVerifyError("");
+    setVerifiedCustomer(null);
+    try {
+      const res = await ownerFetch<{ verified: boolean; customer: CustomerRow }>(
+        `/api/salons/${encodeURIComponent(salonId)}/customers/verify?code=${encodeURIComponent(cleaned)}`
+      );
+      setVerifiedCustomer(res.customer);
+    } catch (err) {
+      setVerifyError((err as Error).message);
+    } finally {
+      setVerifying(false);
+    }
+  }
+
   return (
     <OwnerShell title="CUSTOMERS" salonId={salonId}>
       <p className="eyebrow">Directory</p>
       <h1 className="title">
         Your <em>members.</em>
       </h1>
+
+      <form className="panel" onSubmit={verifyMemberId}>
+        <label htmlFor="c-verify" style={{ marginBottom: 10 }}>
+          Verify customer ID (digits 0–9)
+          <input
+            id="c-verify"
+            className="field mono"
+            inputMode="numeric"
+            value={verifyCode}
+            onChange={(e) => setVerifyCode(e.target.value.replace(/[^0-9A-Za-z-]/g, "").slice(0, 20))}
+            placeholder="e.g. 48291037"
+            required
+          />
+        </label>
+        <button className="button lg" disabled={verifying || !verifyCode.trim()}>
+          {verifying ? "Verifying…" : "Verify ID"}
+        </button>
+        {verifyError && (
+          <p className="toast error" role="alert" style={{ marginTop: 12, marginBottom: 0 }}>
+            {verifyError}
+          </p>
+        )}
+        {verifiedCustomer && (
+          <div className="toast ok" role="status" style={{ marginTop: 12, marginBottom: 0 }}>
+            <div className="row between" style={{ marginBottom: 4 }}>
+              <strong>✓ Verified: {verifiedCustomer.name}</strong>
+              <span className="pill mono">ID: {verifiedCustomer.member_code}</span>
+            </div>
+            <div className="small">
+              {verifiedCustomer.stamps}/{verifiedCustomer.stamps_required} stamps • {verifiedCustomer.lifetime_stamps}{" "}
+              lifetime • ★ {verifiedCustomer.badge_display}
+              {verifiedCustomer.available_rewards > 0
+                ? ` • ${verifiedCustomer.available_rewards} reward(s) ready`
+                : ""}
+            </div>
+            {(verifiedCustomer.email || verifiedCustomer.phone) && (
+              <div className="small muted" style={{ marginTop: 2 }}>
+                {verifiedCustomer.email ?? "—"}
+                {verifiedCustomer.phone ? ` • ${verifiedCustomer.phone}` : ""}
+              </div>
+            )}
+          </div>
+        )}
+      </form>
 
       <form
         className="panel"
@@ -109,16 +180,16 @@ export default function CustomersPage() {
         }}
       >
         <label htmlFor="c-search" style={{ marginBottom: 10 }}>
-          Search by name, CUST- code, email, or phone
+          Search by 8-digit ID, name, email, or phone
           <input
             id="c-search"
             className="field"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="CUST-SHAR-..., Priya, email…"
+            placeholder="48291037, Priya, email…"
           />
         </label>
-        <button className="button lg">Search members</button>
+        <button className="button secondary lg">Search members</button>
       </form>
 
       {notice && (
@@ -156,7 +227,7 @@ export default function CustomersPage() {
               <span className={c.reward_ready ? "pill ok" : "pill"}>★ {c.badge_display}</span>
             </div>
             <p className="mono muted small" style={{ margin: "0 0 6px" }}>
-              {c.member_code}
+              ID: {c.member_code}
             </p>
             <div className="row" style={{ gap: 6, marginBottom: 8 }}>
               <span className="pill">

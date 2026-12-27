@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from urllib.parse import parse_qs, urlparse
 from uuid import UUID
 
-_CODE_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
-_MEMBER_CODE_RE = re.compile(r"^CUST-[A-Z0-9]{2,8}-[A-Z0-9]{4,10}$")
+_CODE_DIGITS = "0123456789"
+_FIRST_DIGITS = "123456789"
+_MEMBER_CODE_RE = re.compile(r"^(?:\d{6,12}|CUST-[A-Z0-9]{2,8}-[A-Z0-9]{4,10})$")
 
 BADGE_TIERS = (
     (0, "Bronze"),
@@ -77,10 +78,12 @@ def _salon_prefix(salon_name: str) -> str:
     return (cleaned[:4] or "SLN").ljust(3, "X")
 
 
-def generate_member_code(salon_name: str, length: int = 6) -> str:
-    prefix = _salon_prefix(salon_name)
-    suffix = "".join(secrets.choice(_CODE_ALPHABET) for _ in range(length))
-    return f"CUST-{prefix}-{suffix}"
+def generate_member_code(salon_name: str = "", length: int = 8) -> str:
+    """Generate a unique numeric-only customer ID using digits 0-9 (first digit 1-9 so it never drops a leading 0)."""
+    total = max(6, min(12, int(length)))
+    first = secrets.choice(_FIRST_DIGITS)
+    rest = "".join(secrets.choice(_CODE_DIGITS) for _ in range(total - 1))
+    return f"{first}{rest}"
 
 
 def build_member_qr_payload(*, salon_id, customer_id, member_code: str, token: str) -> str:
@@ -166,7 +169,7 @@ def parse_member_qr_input(raw: str | None) -> ParsedMemberQr:
                 source="uri",
             )
 
-    # 4. Human-readable member code (CUST-XXXX-XXXXXX)
+    # 4. Human-readable numeric member ID (digits 0-9) or legacy CUST-XXXX-XXXXXX
     upper = text.upper()
     if _MEMBER_CODE_RE.match(upper):
         return ParsedMemberQr(member_code=upper, source="member_code")

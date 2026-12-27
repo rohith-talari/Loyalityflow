@@ -504,8 +504,9 @@ export default function ScanPage() {
               </p>
             )}
 
-            <div>
+            <div className="row" style={{ justifyContent: "center", gap: 8, flexWrap: "wrap", margin: "8px 0 4px" }}>
               <span className={badgeClass(result.loyalty_badge)}>★ {result.loyalty_badge} badge</span>
+              <span className="pill mono">ID: {result.member_code}</span>
             </div>
 
             {result.newly_unlocked_badges.length > 0 && !result.already_stamped && (

@@ -204,7 +204,7 @@ export default function ProfilePage() {
         <>
           <form className="panel" onSubmit={save}>
             <div className="row between" style={{ marginBottom: 12, flexWrap: "wrap", gap: 6 }}>
-              <span className="pill mono">{profile.member_code}</span>
+              <span className="pill mono">ID: {profile.member_code}</span>
               <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
                 <span className="pill ok">{profile.email_verified ? "Email verified" : "Email unverified"}</span>
                 <span className={profile.phone_verified ? "pill ok" : "pill"}>

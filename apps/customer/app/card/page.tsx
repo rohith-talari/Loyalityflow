@@ -168,7 +168,9 @@ export default function CardPage() {
             <p className="eyebrow">{card.salon}</p>
             <h2>{card.name}</h2>
             <div className="row" style={{ justifyContent: "center", gap: 8, margin: "8px 0 4px" }}>
-              <span className="pill mono">{card.member_code}</span>
+              <span className="pill mono" title="Show or tell this ID to salon staff to verify">
+                ID: {card.member_code}
+              </span>
               <span className={badgePillClass(card.loyalty_badge, card.reward_ready)}>★ {card.badge_display}</span>
             </div>
             <Stamps filled={card.stamps} total={card.required} />

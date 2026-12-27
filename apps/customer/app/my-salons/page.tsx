@@ -105,7 +105,7 @@ export default function MySalonsPage() {
                   <span className="pill">★ {s.loyalty_badge}</span>
                 </div>
                 <p className="mono muted small" style={{ margin: "0 0 8px" }}>
-                  {s.member_code}
+                  ID: {s.member_code}
                 </p>
                 <p className="small" style={{ margin: "0 0 12px" }}>
                   <strong>{s.stamps_balance}</strong> stamps • {s.lifetime_stamps} lifetime

@@ -474,6 +474,85 @@ def void_reward(salon_id, reward_id):
         return error(exc.message, exc.status, exc.code)
 
 
+@growth.get("/api/salons/<salon_id>/customers/verify")
+def verify_customer_by_member_code(salon_id):
+    """Verify a customer at this salon using their unique numeric member ID (digits 0-9) or legacy CUST- code."""
+    import re
+
+    _, err = auth_guard(salon_id)
+    if err:
+        return err
+    raw_code = str(request.args.get("code") or request.args.get("member_code") or "").strip().upper()
+    cleaned = re.sub(r"\s+", "", raw_code)
+    if not re.match(r"^(?:\d{6,12}|CUST-[A-Z0-9]{2,8}-[A-Z0-9]{4,10})$", cleaned):
+        return error("Enter a valid numeric customer ID (digits 0-9).", 400, "invalid_member_code")
+
+    sid = uuid.UUID(str(salon_id))
+    row = (
+        db.session.query(Customer, CustomerProfile)
+        .outerjoin(CustomerProfile, CustomerProfile.customer_id == Customer.id)
+        .filter(Customer.salon_id == sid, Customer.member_code == cleaned, Customer.is_active.is_(True))
+        .first()
+    )
+    if not row:
+        return error("No active member found with that ID in your salon.", 404, "member_not_found")
+
+    c, p = row
+    now = utcnow()
+    program = _program_for(sid)
+    stamps_req = program.stamps_required if program else 8
+    avail = int(
+        db.session.execute(
+            select(func.count(Reward.id)).where(
+                Reward.customer_id == c.id,
+                Reward.salon_id == sid,
+                Reward.status == "available",
+                Reward.expires_at > now,
+            )
+        ).scalar_one()
+        or 0
+    )
+    earned_badges = {
+        b.badge
+        for b in CustomerBadge.query.filter_by(customer_id=c.id, salon_id=sid).all()
+    }
+    badge_info = compute_loyalty_badge(
+        lifetime_stamps=c.lifetime_stamps,
+        stamps_balance=c.stamps_balance,
+        stamps_required=stamps_req,
+        available_rewards_count=avail,
+        earned_badges=earned_badges,
+    )
+    lv = (
+        Visit.query.filter_by(customer_id=c.id, salon_id=sid)
+        .order_by(Visit.stamped_at.desc())
+        .first()
+    )
+    return jsonify(
+        {
+            "verified": True,
+            "customer": {
+                "id": str(c.id),
+                "member_code": c.member_code,
+                "name": c.display_name,
+                "email": p.email if p else None,
+                "email_verified": bool(p and p.email_verified_at),
+                "phone": p.phone if p else None,
+                "stamps": c.stamps_balance,
+                "stamps_required": stamps_req,
+                "lifetime_stamps": c.lifetime_stamps,
+                "loyalty_badge": badge_info["tier"],
+                "badge_display": badge_info["display"],
+                "reward_ready": badge_info["reward_ready"],
+                "available_rewards": avail,
+                "latest_visit_status": lv.status if lv else "new",
+                "latest_visit_at": lv.stamped_at.isoformat() if (lv and lv.stamped_at) else None,
+                "created_at": c.created_at.isoformat(),
+            },
+        }
+    )
+
+
 @growth.get("/api/salons/<salon_id>/customers")
 def list_customers(salon_id):
     _, err = auth_guard(salon_id)
