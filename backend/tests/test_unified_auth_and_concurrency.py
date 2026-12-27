@@ -211,3 +211,34 @@ def test_parallel_scans_give_exactly_one_stamp(app, make_salon, customer_headers
     with app.app_context():
         assert Visit.query.filter_by(salon_id=salon.id, status="stamped").count() == 1
         assert StampLedger.query.filter_by(salon_id=salon.id, entry_type="visit_stamp").count() == 1
+
+
+def test_unregistered_gmail_via_login_creates_account_without_salon(app):
+    c = app.test_client()
+    sent_codes = []
+    with patch("app.customer_auth.send_otp_email", side_effect=lambda **kw: (sent_codes.append(kw["code"]), True)[1]):
+        r1 = c.post("/api/customer/auth/start/request-code", json={"email": "brandnew@gmail.com"})
+    assert r1.status_code == 200 and r1.get_json()["status"] == "code_sent"
+
+    r2 = c.post(
+        "/api/customer/auth/start/verify-code",
+        json={"email": "brandnew@gmail.com", "code": sent_codes[0]},
+    )
+    assert r2.status_code == 200
+    assert r2.get_json()["status"] == "new"
+
+    r3 = c.post(
+        "/api/customer/auth/start/complete",
+        json={
+            "onboarding_token": r2.get_json()["onboarding_token"],
+            "name": "Fresh Member",
+            "phone": "+919876543222",
+            "birthday": "1997-02-14",
+            "terms_accepted": True,
+        },
+    )
+    assert r3.status_code == 201, r3.get_json()
+    body = r3.get_json()
+    assert body["account_id"] and body["customer"] is None
+    h = {"Authorization": f"Bearer {body['access_token']}"}
+    assert c.get("/api/customer/my-salons", headers=h).get_json()["salons"] == []

@@ -1506,9 +1506,11 @@ def start_complete():
 
     email = verified["email"].strip().lower()
     raw_salon_id = data.get("salon_id") or verified.get("sid")
-    salon = _get_active_salon(raw_salon_id) if raw_salon_id else None
-    if not salon:
-        return _fail("Valid salon_id is required.", 404)
+    salon = None
+    if raw_salon_id:
+        salon = _get_active_salon(raw_salon_id)
+        if not salon:
+            return _fail("Valid salon_id is required.", 404)
 
     name = str(data.get("name", "")).strip()
     raw_phone = str(data.get("phone") or "").strip()[:32]
@@ -1519,7 +1521,7 @@ def start_complete():
     if not name or len(name) > 160:
         return _fail("Enter your name (1 to 160 characters).")
     if not raw_phone:
-        return _fail("Enter your phone number to create your loyalty card.")
+        return _fail("Enter your phone number to create your account.")
     phone, phone_err = validate_signup_phone(raw_phone)
     if phone_err:
         return _fail(phone_err)
@@ -1532,6 +1534,21 @@ def start_complete():
     sms_ok = data.get("sms_ok") is True and bool(phone)
     now = utcnow()
     account = _get_or_create_verified_account(email, name, now)
+    if name and not account.display_name:
+        account.display_name = name[:160]
+
+    if not salon:
+        record_audit(
+            "customer.account.created",
+            salon_id=None,
+            actor_type="customer",
+            metadata={"email_masked": _mask_email(email), "source": "email_first_no_salon"},
+        )
+        db.session.commit()
+        resp = _customer_session_response(None, account=account, status=201)
+        resp.delete_cookie(ONBOARDING_COOKIE_NAME, path="/api/customer/auth", domain=current_app.config["COOKIE_DOMAIN"])
+        return resp
+
     existing_prof = CustomerProfile.query.filter_by(salon_id=salon.id, email=email).first()
     if existing_prof:
         customer = db.session.get(Customer, existing_prof.customer_id)

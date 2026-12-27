@@ -63,7 +63,6 @@ export default function JoinPage() {
     if (explicitSalon && urlRef) savePendingRef(explicitSalon, urlRef);
 
     if (!explicitSalon) {
-      setError("Scan the QR code at your salon's counter to join.");
       return;
     }
     setSalonId(explicitSalon);
@@ -76,7 +75,6 @@ export default function JoinPage() {
 
   const phoneDigits = phone.replace(/\D/g, "").length;
   const detailsReady =
-    Boolean(salonId) &&
     name.trim().length > 0 &&
     phoneDigits >= 10 &&
     phoneDigits <= 15 &&
@@ -177,7 +175,7 @@ export default function JoinPage() {
         skipRefresh: true,
         body: {
           onboarding_token: onboardingToken || undefined,
-          salon_id: salonId,
+          ...(salonId ? { salon_id: salonId } : {}),
           name: name.trim(),
           phone: phone.trim(),
           birthday,
@@ -197,7 +195,7 @@ export default function JoinPage() {
         window.location.replace(`/scan?salon=${encodeURIComponent(targetSalon)}&token=${encodeURIComponent(targetToken)}`);
         return;
       }
-      window.location.replace("/card");
+      window.location.replace(salonId ? "/card" : "/my-salons");
     } catch (err) {
       setError(friendlyAuthError(err));
     } finally {
@@ -212,7 +210,7 @@ export default function JoinPage() {
       <h1 className="title">
         {step === "details" ? (
           <>
-            Finish your <em>stamp card.</em>
+            Create your <em>account.</em>
           </>
         ) : (
           <>
@@ -270,7 +268,7 @@ export default function JoinPage() {
               placeholder="alex@example.com"
             />
           </label>
-          <button className="button lg" disabled={busy || !salonId || !email.trim().includes("@")}>
+          <button className="button lg" disabled={busy || !email.trim().includes("@")}>
             {busy ? "Sending code…" : "Send 6-digit code"}
           </button>
           <p className="muted small" style={{ textAlign: "center", marginBottom: 0, marginTop: 14 }}>

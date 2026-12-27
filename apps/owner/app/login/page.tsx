@@ -2,7 +2,6 @@
 import { FormEvent, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch } from "../../lib/api";
-import { ownerPath } from "../../lib/paths";
 import { OwnerShell } from "../../lib/ui";
 
 export default function LoginPage() {
@@ -33,12 +32,12 @@ export default function LoginPage() {
     try {
       const d = await ownerFetch<{ salon_id: string | null }>("/api/auth/login", { skipRefresh: true, body });
       const nextParam = new URLSearchParams(window.location.search).get("next");
-      if (nextParam && nextParam.startsWith("/") && !nextParam.startsWith("//")) {
-        window.location.href = ownerPath(nextParam);
+      if (nextParam && nextParam.startsWith("/")) {
+        window.location.href = nextParam;
       } else if (d.salon_id) {
-        window.location.href = ownerPath(`/dashboard?salonId=${encodeURIComponent(d.salon_id)}`);
+        window.location.href = `/dashboard?salonId=${encodeURIComponent(d.salon_id)}`;
       } else {
-        window.location.href = ownerPath("/settings");
+        window.location.href = "/settings";
       }
     } catch (err) {
       setError((err as Error).message);
@@ -60,9 +59,15 @@ export default function LoginPage() {
         </p>
       )}
       {error && (
-        <p className="toast error" role="alert">
-          {error}
-        </p>
+        <div className="toast error" role="alert">
+          <p style={{ margin: 0 }}>{error}</p>
+          <p style={{ margin: "6px 0 0" }} className="small">
+            Not registered yet?{" "}
+            <Link href="/signup" className="inline-link" style={{ textDecoration: "underline" }}>
+              Create a salon account →
+            </Link>
+          </p>
+        </div>
       )}
 
       <form className="panel" onSubmit={submit}>
