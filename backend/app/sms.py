@@ -100,6 +100,25 @@ def normalize_phone(phone: str | None, *, default_country_code: str = "+91") -> 
     return f"+{digits}"
 
 
+def format_sms_body(
+    *,
+    text: str,
+    salon_name: str | None = None,
+    salon_code: str | None = None,
+    include_opt_out: bool = True,
+    max_len: int = 320,
+) -> str:
+    """Format an SMS body prefixed with the salon name/code while preserving opt-out text."""
+    body = text.strip()
+    label = f"{salon_name} ({salon_code})" if (salon_name and salon_code) else (salon_name or salon_code or "")
+    prefix = f"{label}: " if (label and not body.startswith(label)) else ""
+    suffix = " Reply STOP to opt out." if (include_opt_out and "STOP" not in body.upper()) else ""
+    budget = max(0, max_len - len(prefix) - len(suffix))
+    if len(body) > budget:
+        body = body[: max(0, budget - 1)].rstrip() + ("…" if budget > 0 else "")
+    return f"{prefix}{body}{suffix}"[:max_len]
+
+
 def deliver_sms(
     *,
     to: str,
@@ -118,13 +137,12 @@ def deliver_sms(
         _sms_error_local.last = ("invalid_phone", "Phone number is invalid.")
         return False
 
-    body = text.strip()
-    if include_opt_out and "STOP" not in body.upper():
-        body = f"{body} Reply STOP to opt out."
-    label = f"{salon_name} ({salon_code})" if (salon_name and salon_code) else (salon_name or salon_code or "")
-    if label and not body.startswith(label):
-        body = f"{label}: {body}"
-    body = body[:320]
+    body = format_sms_body(
+        text=text,
+        salon_name=salon_name,
+        salon_code=salon_code,
+        include_opt_out=include_opt_out,
+    )
 
     provider = _active_sms_provider(cfg)
 

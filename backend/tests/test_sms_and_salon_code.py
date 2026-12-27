@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, patch
 from app.email_provider import EmailSendResult
 from app.models import Message
 from app.security import format_salon_code
-from app.sms import deliver_sms, get_last_sms_error, normalize_phone, sms_provider_status
+from app.sms import deliver_sms, format_sms_body, get_last_sms_error, normalize_phone, sms_provider_status
 from app.tasks import send_otp_email
 
 
@@ -21,6 +21,16 @@ def test_format_salon_code_deterministic_and_normalize_indian_phone():
     assert normalize_phone("+91 98765 43210") == "+919876543210"
     assert normalize_phone("0014155551234") == "+14155551234"
     assert normalize_phone("123") is None
+
+    long_sms = format_sms_body(
+        text="A" * 400,
+        salon_name="Royal Cuts",
+        salon_code="SLN-123456",
+        include_opt_out=True,
+    )
+    assert len(long_sms) <= 320
+    assert long_sms.startswith("Royal Cuts (SLN-123456): ")
+    assert long_sms.endswith("Reply STOP to opt out.")
 
 
 def test_sms_unconfigured_reports_honest_error(app):
@@ -186,6 +196,9 @@ def test_salon_updates_share_to_email_and_sms_with_salon_code_and_reply_to(
     assert prev["sms_recipients"] == 1
     assert "sms_provider" in prev
     assert expected_code in prev["body_preview"]
+    assert prev["sms_preview"] and "Royal Cuts" in prev["sms_preview"]
+    assert expected_code in prev["sms_preview"]
+    assert "STOP" in prev["sms_preview"]
 
     # Post update with unconfigured SMS -> marks SMS failed immediately with clear last_error.
     with patch("app.tasks.deliver_email", return_value=EmailSendResult(ok=True, provider="brevo", provider_message_id="e1")):

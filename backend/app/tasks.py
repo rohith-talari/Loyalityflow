@@ -31,12 +31,25 @@ from .models import (
     Salon,
     SalonService,
     SalonUpdate,
+    Staff,
     Visit,
     utcnow,
 )
 from .qr_service import ensure_daily_qr, salon_today
 from .security import format_salon_code, generate_unsubscribe_token
 from .sms import deliver_sms, get_last_sms_error
+
+
+def _salon_contact_email(salon: Salon, update: SalonUpdate | None = None) -> str | None:
+    if salon.reply_to_email:
+        return salon.reply_to_email
+    if salon.email:
+        return salon.email
+    if update and update.created_by_staff_id:
+        creator = db.session.get(Staff, update.created_by_staff_id)
+        if creator and creator.email:
+            return creator.email
+    return None
 
 
 def deliver_email(
@@ -378,12 +391,13 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
                     current_app.config["SECRET_KEY"], str(profile.customer_id), str(salon.id)
                 )
                 unsub_url = f"{api_base}/api/unsubscribe?token={unsub_token}" if api_base else None
+                upd_obj = db.session.get(SalonUpdate, message.update_id) if message.update_id else None
                 raw_res = mail_fn(
                     to=profile.email,
                     subject=message.subject,
                     text=message.text,
                     from_name=salon.email_from_name or salon.name,
-                    reply_to=salon.reply_to_email or salon.email,
+                    reply_to=_salon_contact_email(salon, upd_obj),
                     unsubscribe_url=unsub_url,
                 )
                 if isinstance(raw_res, EmailSendResult):
@@ -463,7 +477,7 @@ def _dispatch_salon_update_scoped(update_id, *, now_utc: datetime | None = None,
     cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
     menu_hint = f"\n\nView services & prices: {cust_base}/menu?salon={salon.id}" if cust_base else ""
     salon_code = format_salon_code(salon.id)
-    contact_email = salon.reply_to_email or salon.email
+    contact_email = _salon_contact_email(salon, update)
     salon_footer = f"\n\nSalon: {salon.name} (Code: {salon_code})" + (f" · Contact: {contact_email}" if contact_email else "")
 
     for profile, customer in rows:

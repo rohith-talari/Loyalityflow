@@ -521,9 +521,9 @@ def preview_salon_update(salon_id):
     )
     from .models import Customer, CustomerProfile
     from .security import format_salon_code
-    from .sms import sms_provider_status
+    from .sms import format_sms_body, sms_provider_status
 
-    _, err = auth_guard(salon_id, "owner", "manager")
+    staff, err = auth_guard(salon_id, "owner", "manager")
     if err:
         return err
     sid = uuid.UUID(salon_id)
@@ -572,12 +572,22 @@ def preview_salon_update(salon_id):
     cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
     menu_hint = f"\n\nView services & prices: {cust_base}/menu?salon={salon.id}" if cust_base else ""
     salon_code = format_salon_code(salon.id)
-    contact_email = salon.reply_to_email or salon.email
+    contact_email = salon.reply_to_email or salon.email or (staff.email if staff else None)
     body_preview = (
         f"Hi <Customer Name>,\n\n{body}{menu_hint}\n\n"
         f"Salon: {salon.name} (Code: {salon_code})"
         + (f" · Contact: {contact_email}" if contact_email else "")
         + "\n\nUnsubscribe anytime from this salon's emails: <one-click unsubscribe link>"
+    )
+    sms_preview = (
+        format_sms_body(
+            text=f"{title} — {body}",
+            salon_name=salon.name,
+            salon_code=salon_code,
+            include_opt_out=True,
+        )
+        if send_sms
+        else None
     )
     return jsonify(
         {
@@ -587,6 +597,7 @@ def preview_salon_update(salon_id):
             "reply_to": contact_email,
             "subject": f"{salon.name} [{salon_code}]: {title}",
             "body_preview": body_preview,
+            "sms_preview": sms_preview,
             "email_recipients": email_recipients,
             "sms_recipients": sms_recipients,
             "salon_daily_limit": daily_limit,

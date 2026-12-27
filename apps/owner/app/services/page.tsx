@@ -62,6 +62,7 @@ type UpdatePreview = {
   reply_to: string | null;
   subject: string;
   body_preview: string;
+  sms_preview?: string | null;
   email_recipients: number;
   sms_recipients: number;
   salon_daily_limit: number;
@@ -762,12 +763,25 @@ export default function ServicesPage() {
                 <p className="small" style={{ margin: "2px 0" }}>
                   <strong>Reply-To:</strong> {preview.reply_to || "—"}
                 </p>
+                <p className="muted small" style={{ margin: "0 0 6px" }}>
+                  Customers see your salon name as sender; replies go directly to your salon email (so Gmail/Outlook never block it as spam).
+                </p>
                 <p className="small" style={{ margin: "2px 0 8px" }}>
                   <strong>Subject:</strong> {preview.subject}
                 </p>
                 <pre className="small" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", margin: "0 0 10px", opacity: 0.9 }}>
                   {preview.body_preview}
                 </pre>
+                {sendSms && preview.sms_preview && (
+                  <div style={{ borderTop: "1px solid var(--border, #2a241f)", paddingTop: 8, marginBottom: 10 }}>
+                    <p className="small" style={{ margin: "0 0 4px" }}>
+                      <strong>SMS preview</strong>
+                    </p>
+                    <pre className="small" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", margin: 0, opacity: 0.9 }}>
+                      {preview.sms_preview}
+                    </pre>
+                  </div>
+                )}
                 <p className="muted small" style={{ margin: "0 0 4px" }}>
                   Recipients: <strong>{preview.email_recipients}</strong> email · <strong>{preview.sms_recipients}</strong> SMS (no addresses exposed)
                 </p>
