@@ -224,9 +224,9 @@ export default function SettingsPage() {
         ? `/api/salons/${encodeURIComponent(salonId)}/kiosk-link`
         : "/api/owner/kiosk-link";
       const res = await ownerFetch<{ kiosk_url: string; kiosk_path: string }>(url, { body: {} });
-      const resolved = res.kiosk_url.startsWith("http")
-        ? res.kiosk_url
-        : `${window.location.origin}${res.kiosk_path}`;
+      const resolved = res.kiosk_path?.startsWith("/")
+        ? `${window.location.origin}${res.kiosk_path}`
+        : res.kiosk_url;
       setKioskUrlOnce(resolved);
       setNotice({ kind: "ok", text: "New reception kiosk link generated. Copy it now — it is stored hashed and shown only once." });
       await load();
