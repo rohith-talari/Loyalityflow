@@ -7,8 +7,10 @@ import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
 export default function SignupPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [configError, setConfigError] = useState("");
+  const [address, setAddress] = useState("");
   const [lat, setLat] = useState("");
   const [lng, setLng] = useState("");
+  const [locBusy, setLocBusy] = useState(false);
   const [locNote, setLocNote] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -27,17 +29,38 @@ export default function SignupPage() {
 
   function detectLocation() {
     if (!navigator.geolocation) {
-      setLocNote("Location is not supported in this browser. Enter coordinates manually.");
+      setLocNote("Location is not supported in this browser.");
       return;
     }
-    setLocNote("Detecting salon location…");
+    setLocBusy(true);
+    setLocNote("Detecting salon address…");
     navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        setLat(pos.coords.latitude.toFixed(6));
-        setLng(pos.coords.longitude.toFixed(6));
-        setLocNote("Salon GPS coordinates captured.");
+      async (pos) => {
+        const nextLat = pos.coords.latitude.toFixed(6);
+        const nextLng = pos.coords.longitude.toFixed(6);
+        setLat(nextLat);
+        setLng(nextLng);
+        try {
+          const res = await ownerFetch<{ address: string }>(
+            `/api/public/reverse-geocode?lat=${encodeURIComponent(nextLat)}&lng=${encodeURIComponent(nextLng)}`,
+            { skipRefresh: true }
+          );
+          if (res.address) {
+            setAddress(res.address);
+            setLocNote("Current location captured and address filled.");
+          } else {
+            setLocNote("Location captured. Please confirm your street address above.");
+          }
+        } catch {
+          setLocNote("Location captured. Address lookup unavailable — type your street address above.");
+        } finally {
+          setLocBusy(false);
+        }
       },
-      () => setLocNote("Could not get location. Allow access or enter latitude and longitude manually."),
+      () => {
+        setLocBusy(false);
+        setLocNote("Could not access location. Allow location permission in your browser and try again.");
+      },
       { enableHighAccuracy: true, timeout: 10000 }
     );
   }
@@ -48,7 +71,7 @@ export default function SignupPage() {
     setError("");
     const f = new FormData(e.currentTarget);
     if (!lat.trim() || !lng.trim()) {
-      setError("Add your salon's GPS location so customers can stamp at the counter.");
+      setError("Tap 'Use my current location' so customers can stamp inside your salon.");
       setBusy(false);
       return;
     }
@@ -57,7 +80,7 @@ export default function SignupPage() {
         skipRefresh: true,
         body: {
           salon_name: f.get("salon_name"),
-          address: f.get("address"),
+          address: address.trim(),
           full_name: f.get("full_name"),
           timezone: f.get("timezone"),
           latitude: Number(lat),
@@ -104,7 +127,7 @@ export default function SignupPage() {
         <form className="panel" onSubmit={submit}>
           <label htmlFor="s-name">
             Salon name
-            <input id="s-name" className="field" name="salon_name" maxLength={160} required placeholder="Sharp Studio" />
+            <input id="s-name" className="field" name="salon_name" maxLength={160} required placeholder="Trend Studio" />
           </label>
           <label htmlFor="s-address">
             Salon address
@@ -115,40 +138,21 @@ export default function SignupPage() {
               rows={2}
               maxLength={300}
               required
-              placeholder="12 MG Road, Indiranagar, Bengaluru"
+              value={address}
+              onChange={(e) => setAddress(e.target.value)}
+              placeholder="Tap 'Use my current location' to fill automatically"
             />
           </label>
-          <div className="grid-2">
-            <label htmlFor="s-lat">
-              Latitude
-              <input
-                id="s-lat"
-                className="field mono"
-                type="number"
-                step="any"
-                required
-                value={lat}
-                onChange={(e) => setLat(e.target.value)}
-                placeholder="12.9716"
-              />
-            </label>
-            <label htmlFor="s-lng">
-              Longitude
-              <input
-                id="s-lng"
-                className="field mono"
-                type="number"
-                step="any"
-                required
-                value={lng}
-                onChange={(e) => setLng(e.target.value)}
-                placeholder="77.5946"
-              />
-            </label>
+          <div className="row between" style={{ marginBottom: 8, gap: 8 }}>
+            <button type="button" className="button secondary lg" disabled={locBusy} onClick={detectLocation}>
+              {locBusy ? "Detecting location…" : "Use my current location"}
+            </button>
           </div>
-          <button type="button" className="button secondary lg" style={{ marginBottom: 8 }} onClick={detectLocation}>
-            Use my current location
-          </button>
+          {lat && lng && (
+            <p style={{ margin: "0 0 8px" }}>
+              <span className="pill ok">✓ Salon location saved</span>
+            </p>
+          )}
           {locNote && (
             <p className="muted small" role="status" style={{ marginTop: 0 }}>
               {locNote}

@@ -238,6 +238,9 @@ def card():
             "salon": salon.name,
             "google_review_url": review_info["google_review_url"],
             "google_review_direct": review_info["google_review_direct"],
+            "google_review_status": review_info["google_review_status"],
+            "google_review_supported": review_info["google_review_supported"],
+            "google_review_stamps_awarded": review_info["google_review_stamps_awarded"],
             "timezone": salon.timezone,
             "name": customer.display_name,
             "stamps": customer.stamps_balance,
@@ -877,7 +880,7 @@ def customer_card_me():
     from .google_review import resolve_customer_review_info
     from .models import SalonService, SalonUpdate
 
-    review_info = resolve_customer_review_info(salon)
+    review_info = resolve_customer_review_info(salon, customer_id=customer.id)
 
     public_updates = (
         SalonUpdate.query.filter_by(salon_id=salon.id, is_public=True)
@@ -898,6 +901,9 @@ def customer_card_me():
             "salon": salon.name,
             "google_review_url": review_info["google_review_url"],
             "google_review_direct": review_info["google_review_direct"],
+            "google_review_status": review_info["google_review_status"],
+            "google_review_supported": review_info["google_review_supported"],
+            "google_review_stamps_awarded": review_info["google_review_stamps_awarded"],
             "timezone": salon.timezone,
             "name": customer.display_name,
             "email": profile.email if profile else None,
@@ -973,7 +979,7 @@ def customer_badges_me():
     from .google_review import resolve_customer_review_info
 
     salon = db.session.get(Salon, customer.salon_id)
-    review_info = resolve_customer_review_info(salon)
+    review_info = resolve_customer_review_info(salon, customer_id=customer.id)
     earned = (
         CustomerBadge.query.filter_by(customer_id=customer.id)
         .order_by(CustomerBadge.unlocked_at.asc())
@@ -989,7 +995,77 @@ def customer_badges_me():
     payload["salon"] = salon.name if salon else None
     payload["google_review_url"] = review_info["google_review_url"]
     payload["google_review_direct"] = review_info["google_review_direct"]
+    payload["google_review_status"] = review_info["google_review_status"]
+    payload["google_review_supported"] = review_info["google_review_supported"]
+    payload["google_review_stamps_awarded"] = review_info["google_review_stamps_awarded"]
     return jsonify(payload)
+
+
+@growth.post("/api/customer/reviews/claim")
+def customer_claim_google_review():
+    customer, err = _customer_guard()
+    if err:
+        return err
+    from .google_review import submit_google_review_claim
+
+    data = request.get_json(silent=True) or {}
+    rec, err_msg, status = submit_google_review_claim(
+        salon_id=customer.salon_id,
+        customer_id=customer.id,
+        reviewer_name=data.get("reviewer_name", ""),
+    )
+    if err_msg:
+        return error(err_msg, status)
+    return jsonify(rec), status
+
+
+@growth.get("/api/salons/<salon_id>/reviews")
+def owner_list_google_reviews(salon_id):
+    from .auth import require_staff
+    from .google_review import has_google_reviews_table, list_salon_reviews
+
+    staff = require_staff(salon_id)
+    if not staff:
+        return error("Not authorised", 401)
+    return jsonify({"supported": has_google_reviews_table(), "items": list_salon_reviews(uuid.UUID(salon_id))})
+
+
+@growth.post("/api/salons/<salon_id>/reviews/<uuid:review_id>/approve")
+def owner_approve_google_review(salon_id, review_id):
+    from .auth import require_staff
+    from .google_review import decide_google_review_claim
+
+    staff = require_staff(salon_id, "owner", "manager")
+    if not staff:
+        return error("Only owners and managers can verify reviews", 403)
+    res, err_msg, status = decide_google_review_claim(
+        salon_id=uuid.UUID(salon_id),
+        review_id=review_id,
+        staff_id=staff.id,
+        approve=True,
+    )
+    if err_msg:
+        return error(err_msg, status)
+    return jsonify(res), status
+
+
+@growth.post("/api/salons/<salon_id>/reviews/<uuid:review_id>/reject")
+def owner_reject_google_review(salon_id, review_id):
+    from .auth import require_staff
+    from .google_review import decide_google_review_claim
+
+    staff = require_staff(salon_id, "owner", "manager")
+    if not staff:
+        return error("Only owners and managers can verify reviews", 403)
+    res, err_msg, status = decide_google_review_claim(
+        salon_id=uuid.UUID(salon_id),
+        review_id=review_id,
+        staff_id=staff.id,
+        approve=False,
+    )
+    if err_msg:
+        return error(err_msg, status)
+    return jsonify(res), status
 
 
 @growth.get("/api/customer/rewards")

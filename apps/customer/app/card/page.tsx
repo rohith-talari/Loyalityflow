@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, customerFetch } from "../../lib/api";
 import { BadgeItem, CustomerShell, LoadingPanel, Stamps, badgePillClass, formatLocalDateTime } from "../../lib/ui";
+import { ReviewPrompt, ReviewStatus } from "../../components/ReviewPrompt";
 
 type CardData = {
   customer_id: string;
@@ -11,6 +12,8 @@ type CardData = {
   salon: string;
   google_review_url?: string | null;
   google_review_direct?: boolean;
+  google_review_status?: ReviewStatus;
+  google_review_supported?: boolean;
   timezone: string;
   name: string;
   stamps: number;
@@ -234,24 +237,17 @@ export default function CardPage() {
             </section>
           )}
 
-          {card.google_review_url && (
-            <section className="panel" aria-label="Google review">
-              <p className="eyebrow" style={{ marginBottom: 4 }}>
-                Share your experience
-              </p>
-              <h2 style={{ fontSize: 22, marginTop: 0 }}>Review {card.salon} on Google</h2>
-              <p className="muted small" style={{ margin: "0 0 12px" }}>
-                Loved your visit? A quick review helps other clients discover {card.salon}.
-              </p>
-              <a
-                className="button secondary lg"
-                href={card.google_review_url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {card.google_review_direct ? "Leave a Google review ↗" : "Find & review on Google ↗"}
-              </a>
-            </section>
+          {card.google_review_direct && card.google_review_url && (
+            <ReviewPrompt
+              salonName={card.salon}
+              reviewUrl={card.google_review_url}
+              status={card.google_review_status}
+              supported={card.google_review_supported ?? true}
+              eyebrow="Share your experience"
+              title={`Review ${card.salon} on Google`}
+              subtitle={`Post one genuine Google review for ${card.salon} to earn 1/4 badge (+1 stamp) once verified.`}
+              onStatusChange={(next) => setCard((prev) => (prev ? { ...prev, google_review_status: next } : prev))}
+            />
           )}
 
           {card.referral_url && (

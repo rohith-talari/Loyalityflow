@@ -445,6 +445,43 @@ def auth_config():
     )
 
 
+@auth.get("/api/public/reverse-geocode")
+@rate_limit(20, 60, "revgeo", fail_open=True)
+def public_reverse_geocode():
+    """Convert GPS coordinates into a human-readable street address via OpenStreetMap Nominatim."""
+    import json as _json
+    import urllib.request as _urllib_request
+
+    try:
+        lat = float(request.args.get("lat", ""))
+        lng = float(request.args.get("lng", ""))
+    except (TypeError, ValueError):
+        return fail("Invalid coordinates", 400)
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        return fail("Coordinates out of range", 400)
+
+    url = (
+        f"https://nominatim.openstreetmap.org/reverse?format=jsonv2"
+        f"&lat={lat:.6f}&lon={lng:.6f}&zoom=18&addressdetails=1"
+    )
+    req = _urllib_request.Request(
+        url,
+        headers={
+            "User-Agent": "LoyaltyFlow/1.0 (+https://github.com/rohith-talari/Loyalityflow)",
+            "Accept": "application/json",
+        },
+    )
+    try:
+        with _urllib_request.urlopen(req, timeout=6) as resp:
+            payload = _json.loads(resp.read().decode("utf-8"))
+        display = str(payload.get("display_name") or "").strip()[:300]
+        if not display:
+            return fail("Could not resolve a street address for this location.", 404)
+        return jsonify({"address": display})
+    except Exception:
+        return fail("Address lookup is unavailable right now. Enter your address manually.", 502)
+
+
 @auth.get("/api/auth/oidc/config")
 def oidc_config():
     cfg = current_app.config
@@ -1453,7 +1490,7 @@ def update_salon_settings(salon_id):
         if url_err:
             return fail(url_err)
         if not set_salon_google_review_url(salon.id, cleaned_url):
-            return fail("Database migration 0011 is required before saving Google review links.", 409, "migration_required")
+            return fail("Database migration 0011 is required before saving Google review links.", 409)
         changes["google_review_url"] = cleaned_url
     if "daily_email_limit" in data:
         val = data["daily_email_limit"]

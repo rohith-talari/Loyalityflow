@@ -14,6 +14,7 @@ import {
   savePendingScan,
 } from "../../lib/api";
 import { AddToHomeScreen, CustomerShell, Stamps, formatLocalDateTime } from "../../lib/ui";
+import { ReviewPrompt, ReviewStatus } from "../../components/ReviewPrompt";
 
 type ScanResult = {
   already_stamped: boolean;
@@ -22,6 +23,8 @@ type ScanResult = {
   salon_name: string | null;
   google_review_url?: string | null;
   google_review_direct?: boolean;
+  google_review_status?: ReviewStatus;
+  google_review_supported?: boolean;
   timezone: string | null;
   stamps: number;
   lifetime_stamps: number;
@@ -197,6 +200,7 @@ export default function ScanPage() {
   const [result, setResult] = useState<ScanResult | null>(null);
   const [wasNewSignup, setWasNewSignup] = useState(false);
   const [reviewDismissed, setReviewDismissed] = useState(false);
+  const [reviewStatusOverride, setReviewStatusOverride] = useState<ReviewStatus>(undefined);
   const autoAttempted = useRef(false);
   const attemptKeyRef = useRef<string>("");
 
@@ -481,45 +485,26 @@ export default function ScanPage() {
               >
                 View {result.salon_name ? `${result.salon_name} ` : ""}menu
               </Link>
-              {result.google_review_url && (result.newly_unlocked_badges.length === 0 || result.already_stamped) && (
-                <a
-                  className="button secondary lg"
-                  href={result.google_review_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  {result.google_review_direct ? "Leave a Google review ↗" : "Review on Google Maps ↗"}
-                </a>
-              )}
             </div>
           </section>
 
-          {result.newly_unlocked_badges.length > 0 && !result.already_stamped && result.google_review_url && !reviewDismissed && (
-            <section className="review-notice" role="status" aria-live="polite" aria-label="Google review notification">
-              <p className="eyebrow" style={{ margin: 0, color: "#f0cf7b" }}>
-                Badge unlocked &bull; Share a review
-              </p>
-              <h3 className="review-notice-title">
-                Congrats on your {result.newly_unlocked_badges[result.newly_unlocked_badges.length - 1]} badge!
-              </h3>
-              <p className="muted small" style={{ margin: "0 0 14px" }}>
-                Enjoyed your visit at {result.salon_name || "the salon"}? Take 10 seconds to leave a quick Google review.
-              </p>
-              <a
-                className="button lg"
-                href={result.google_review_url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {result.google_review_direct
-                  ? `Review ${result.salon_name || "us"} on Google ↗`
-                  : `Find & review ${result.salon_name || "us"} on Google ↗`}
-              </a>
-              <button type="button" className="link-dismiss" onClick={() => setReviewDismissed(true)}>
-                Maybe later
-              </button>
-            </section>
-          )}
+          {result.newly_unlocked_badges.length > 0 &&
+            !result.already_stamped &&
+            result.google_review_direct &&
+            result.google_review_url &&
+            !reviewDismissed && (
+              <ReviewPrompt
+                salonName={result.salon_name}
+                reviewUrl={result.google_review_url}
+                status={reviewStatusOverride ?? result.google_review_status}
+                supported={result.google_review_supported ?? true}
+                eyebrow="Badge unlocked • Share a genuine review"
+                title={`Congrats on your ${result.newly_unlocked_badges[result.newly_unlocked_badges.length - 1]} badge!`}
+                subtitle={`Enjoyed your visit at ${result.salon_name || "the salon"}? Leave a Google review once and earn 1/4 badge (+1 stamp) after verification.`}
+                onStatusChange={setReviewStatusOverride}
+                onDismiss={() => setReviewDismissed(true)}
+              />
+            )}
 
           <AddToHomeScreen eligible={showFirstStampOffer} />
         </>

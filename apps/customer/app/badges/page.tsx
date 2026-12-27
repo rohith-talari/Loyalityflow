@@ -2,12 +2,15 @@
 import { useEffect, useState } from "react";
 import { ApiError, customerFetch } from "../../lib/api";
 import { BadgeItem, CustomerShell, LoadingPanel, formatLocalDateTime } from "../../lib/ui";
+import { ReviewPrompt, ReviewStatus } from "../../components/ReviewPrompt";
 
 type BadgeShelf = {
   salon_id?: string;
   salon?: string | null;
   google_review_url?: string | null;
   google_review_direct?: boolean;
+  google_review_status?: ReviewStatus;
+  google_review_supported?: boolean;
   badges: BadgeItem[];
   lifetime_stamps: number;
   next_badge: string | null;
@@ -95,29 +98,18 @@ export default function BadgesPage() {
             )}
           </section>
 
-          {latestBadge && data.google_review_url && !reviewDismissed && (
-            <section className="review-notice" role="status" aria-label="Google review prompt">
-              <p className="eyebrow" style={{ margin: 0, color: "#f0cf7b" }}>
-                {latestBadge.badge} badge earned &bull; Review prompt
-              </p>
-              <h2 className="review-notice-title">
-                Enjoyed {data.salon || "your visit"}?
-              </h2>
-              <p className="muted small" style={{ margin: "0 0 14px" }}>
-                Share a quick Google review for {data.salon || "this salon"} to support the team.
-              </p>
-              <a
-                className="button lg"
-                href={data.google_review_url}
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {data.google_review_direct ? "Leave a Google review ↗" : "Find & review on Google ↗"}
-              </a>
-              <button type="button" className="link-dismiss" onClick={dismissReview}>
-                Maybe later
-              </button>
-            </section>
+          {latestBadge && data.google_review_direct && data.google_review_url && !reviewDismissed && (
+            <ReviewPrompt
+              salonName={data.salon}
+              reviewUrl={data.google_review_url}
+              status={data.google_review_status}
+              supported={data.google_review_supported ?? true}
+              eyebrow={`${latestBadge.badge} badge earned • Review reward`}
+              title={`Enjoyed ${data.salon || "your visit"}?`}
+              subtitle={`Post one genuine Google review for ${data.salon || "this salon"} to earn 1/4 badge (+1 stamp) after owner verification.`}
+              onStatusChange={(next) => setData((prev) => (prev ? { ...prev, google_review_status: next } : prev))}
+              onDismiss={data.google_review_status ? undefined : dismissReview}
+            />
           )}
 
           <div style={{ display: "grid", gap: 12 }}>

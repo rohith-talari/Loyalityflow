@@ -42,11 +42,23 @@ type Checkin = {
   stamped_at: string;
 };
 
+type ReviewItem = {
+  id: string;
+  customer_name: string;
+  member_code: string;
+  reviewer_name: string;
+  status: "pending" | "approved" | "rejected";
+  stamps_awarded: number;
+  submitted_at: string;
+};
+
 export default function DashboardPage() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [salonId, setSalonId] = useState("");
   const [overview, setOverview] = useState<Overview | null>(null);
   const [recent, setRecent] = useState<Checkin[]>([]);
+  const [reviews, setReviews] = useState<ReviewItem[]>([]);
+  const [reviewMsg, setReviewMsg] = useState("");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -66,12 +78,14 @@ export default function DashboardPage() {
   const load = useCallback(async () => {
     if (!salonId) return;
     try {
-      const [ov, ci] = await Promise.all([
+      const [ov, ci, rv] = await Promise.all([
         ownerFetch<Overview>(`/api/salons/${encodeURIComponent(salonId)}/overview`),
         ownerFetch<{ items: Checkin[] }>(`/api/salons/${encodeURIComponent(salonId)}/checkins`),
+        ownerFetch<{ items: ReviewItem[] }>(`/api/salons/${encodeURIComponent(salonId)}/reviews`).catch(() => ({ items: [] })),
       ]);
       setOverview(ov);
       setRecent(ci.items.slice(0, 5));
+      setReviews(rv.items || []);
       setError("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -152,8 +166,8 @@ export default function DashboardPage() {
         <>
           {!overview.salon.location_configured && (
             <p className="toast error" role="alert">
-              Salon GPS coordinates are not set yet. <Link href={`/settings${q}`}>Configure location in Settings</Link>{" "}
-              before customers can scan.
+              Salon location is not set yet. <Link href={`/settings${q}`}>Set location in Settings</Link> before customers
+              can scan.
             </p>
           )}
 
@@ -189,6 +203,69 @@ export default function DashboardPage() {
               Redeem / manage rewards ({overview.rewards.length})
             </Link>
           </div>
+
+          {reviews.filter((r) => r.status === "pending").length > 0 && (
+            <section className="panel" aria-label="Pending Google reviews">
+              <h2 style={{ marginTop: 0 }}>Pending Google reviews</h2>
+              <p className="muted small" style={{ marginTop: 0 }}>
+                Check your Google Business Profile, then approve genuine reviews to award <strong>1/4 badge (+1 stamp)</strong>.
+              </p>
+              {reviewMsg && (
+                <p className="toast ok" role="status">
+                  {reviewMsg}
+                </p>
+              )}
+              {reviews
+                .filter((r) => r.status === "pending")
+                .map((r) => (
+                  <div className="item" key={r.id}>
+                    <div>
+                      <strong>{r.reviewer_name}</strong>{" "}
+                      <span className="muted small">({r.customer_name} • {r.member_code})</span>
+                      <div className="muted small">{formatLocalDateTime(r.submitted_at, overview.salon.timezone)}</div>
+                    </div>
+                    <div className="row" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={async () => {
+                          try {
+                            await ownerFetch(
+                              `/api/salons/${encodeURIComponent(salonId)}/reviews/${encodeURIComponent(r.id)}/approve`,
+                              { body: {} }
+                            );
+                            setReviewMsg(`Approved ${r.reviewer_name} — awarded 1/4 badge (+1 stamp).`);
+                            await load();
+                          } catch (e) {
+                            setError((e as Error).message);
+                          }
+                        }}
+                      >
+                        Approve (+1/4 badge)
+                      </button>
+                      <button
+                        type="button"
+                        className="button danger"
+                        onClick={async () => {
+                          try {
+                            await ownerFetch(
+                              `/api/salons/${encodeURIComponent(salonId)}/reviews/${encodeURIComponent(r.id)}/reject`,
+                              { body: {} }
+                            );
+                            setReviewMsg(`Rejected review claim from ${r.reviewer_name}.`);
+                            await load();
+                          } catch (e) {
+                            setError((e as Error).message);
+                          }
+                        }}
+                      >
+                        Reject
+                      </button>
+                    </div>
+                  </div>
+                ))}
+            </section>
+          )}
 
           <section className="panel">
             <div className="row between" style={{ marginBottom: 8 }}>

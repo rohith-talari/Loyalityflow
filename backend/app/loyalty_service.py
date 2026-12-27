@@ -461,7 +461,7 @@ def _build_stamp_response(
     )
     from .google_review import resolve_customer_review_info
 
-    review_info = resolve_customer_review_info(salon)
+    review_info = resolve_customer_review_info(salon, customer_id=customer.id)
     return {
         "status": "stamped",
         "already_stamped": already_stamped,
@@ -472,6 +472,8 @@ def _build_stamp_response(
         "salon_name": salon.name if salon else None,
         "google_review_url": review_info["google_review_url"],
         "google_review_direct": review_info["google_review_direct"],
+        "google_review_status": review_info["google_review_status"],
+        "google_review_supported": review_info["google_review_supported"],
         "timezone": salon.timezone if salon else None,
         "name": customer.display_name,
         "stamps": customer.stamps_balance,

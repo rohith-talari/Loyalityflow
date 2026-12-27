@@ -60,8 +60,10 @@ export default function SettingsPage() {
   const [me, setMe] = useState<MeResponse | null>(null);
   const [salonId, setSalonId] = useState("");
   const [data, setData] = useState<SettingsData | null>(null);
+  const [addressInput, setAddressInput] = useState("");
   const [latInput, setLatInput] = useState("");
   const [lngInput, setLngInput] = useState("");
+  const [locBusy, setLocBusy] = useState(false);
   const [kioskUrlOnce, setKioskUrlOnce] = useState("");
   const [kioskCopied, setKioskCopied] = useState(false);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -84,6 +86,7 @@ export default function SettingsPage() {
     try {
       const d = await ownerFetch<SettingsData>(`/api/salons/${encodeURIComponent(salonId)}/settings`);
       setData(d);
+      setAddressInput(d.salon.address || "");
       setLatInput(d.salon.latitude !== null ? String(d.salon.latitude) : "");
       setLngInput(d.salon.longitude !== null ? String(d.salon.longitude) : "");
     } catch (e) {
@@ -110,7 +113,7 @@ export default function SettingsPage() {
         method: "PATCH",
         body: {
           name: f.get("name"),
-          address: f.get("address"),
+          address: addressInput.trim(),
           timezone: f.get("timezone"),
           cooldown_hours: Number(f.get("cooldown_hours")),
           geofence_radius_meters: Number(f.get("geofence_radius_meters")),
@@ -261,7 +264,16 @@ export default function SettingsPage() {
             </label>
             <label htmlFor="st-addr">
               Salon address
-              <textarea id="st-addr" className="field" name="address" rows={2} maxLength={300} defaultValue={data.salon.address} key={`ad-${data.salon.id}`} disabled={!isOwner} />
+              <textarea
+                id="st-addr"
+                className="field"
+                name="address"
+                rows={2}
+                maxLength={300}
+                value={addressInput}
+                onChange={(e) => setAddressInput(e.target.value)}
+                disabled={!isOwner}
+              />
             </label>
             <label htmlFor="st-review">
               Google review link (optional)
@@ -279,8 +291,8 @@ export default function SettingsPage() {
             </label>
             <p className="muted small" style={{ margin: "-8px 0 14px" }}>
               {data.salon.google_review_supported === false
-                ? "Run migration 0011 to save a direct review link. Until then, customers get a Google Maps search link for your salon."
-                : "Customers are prompted to leave a Google review right after earning a badge at your salon."}
+                ? "Run migrations 0011 and 0012 on the database to enable direct Google review prompts & 1/4-badge rewards."
+                : "When set, customers are automatically prompted to review your salon after earning a badge (1 review per customer; +1 stamp / 1/4 badge after you verify it)."}
             </p>
             <p className="muted small" style={{ marginTop: 0 }}>
               Email: <strong>{data.salon.email || "—"}</strong>{" "}
@@ -297,38 +309,55 @@ export default function SettingsPage() {
                 ))}
               </datalist>
             </label>
-            <div className="grid-2">
-              <label htmlFor="st-lat">
-                Latitude
-                <input id="st-lat" className="field mono" type="number" step="any" value={latInput} onChange={(e) => setLatInput(e.target.value)} placeholder="12.9716" disabled={!isOwner} />
-              </label>
-              <label htmlFor="st-lng">
-                Longitude
-                <input id="st-lng" className="field mono" type="number" step="any" value={lngInput} onChange={(e) => setLngInput(e.target.value)} placeholder="77.5946" disabled={!isOwner} />
-              </label>
-            </div>
+            <p style={{ margin: "0 0 10px" }}>
+              <span className={latInput && lngInput ? "pill ok" : "pill warn"}>
+                {latInput && lngInput ? "✓ Salon location set for check-ins" : "Location not set yet"}
+              </span>
+            </p>
             {isOwner && (
               <button
                 type="button"
                 className="button secondary lg"
                 style={{ marginBottom: 14 }}
+                disabled={locBusy}
                 onClick={() => {
                   if (!navigator.geolocation) {
                     setNotice({ kind: "error", text: "Geolocation is not supported in this browser." });
                     return;
                   }
+                  setLocBusy(true);
                   navigator.geolocation.getCurrentPosition(
-                    (pos) => {
-                      setLatInput(pos.coords.latitude.toFixed(6));
-                      setLngInput(pos.coords.longitude.toFixed(6));
-                      setNotice({ kind: "ok", text: "Captured coordinates — tap Save settings to apply." });
+                    async (pos) => {
+                      const nextLat = pos.coords.latitude.toFixed(6);
+                      const nextLng = pos.coords.longitude.toFixed(6);
+                      setLatInput(nextLat);
+                      setLngInput(nextLng);
+                      try {
+                        const res = await ownerFetch<{ address: string }>(
+                          `/api/public/reverse-geocode?lat=${encodeURIComponent(nextLat)}&lng=${encodeURIComponent(nextLng)}`,
+                          { skipRefresh: true }
+                        );
+                        if (res.address) {
+                          setAddressInput(res.address);
+                          setNotice({ kind: "ok", text: "Current location captured and salon address updated — tap Save settings to apply." });
+                        } else {
+                          setNotice({ kind: "ok", text: "Current location captured — tap Save settings to apply." });
+                        }
+                      } catch {
+                        setNotice({ kind: "ok", text: "Current location captured — address lookup unavailable, update address text if needed and tap Save settings." });
+                      } finally {
+                        setLocBusy(false);
+                      }
                     },
-                    () => setNotice({ kind: "error", text: "Location permission denied. Enter coordinates manually." }),
+                    () => {
+                      setLocBusy(false);
+                      setNotice({ kind: "error", text: "Location permission denied. Allow location access in your browser and try again." });
+                    },
                     { enableHighAccuracy: true, timeout: 10000 }
                   );
                 }}
               >
-                Use my current location
+                {locBusy ? "Detecting location…" : "Use my current location"}
               </button>
             )}
             <div className="grid-2">
