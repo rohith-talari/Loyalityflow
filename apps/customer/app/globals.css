@@ -18,8 +18,8 @@
   --danger-text: #fca5a5;
   --danger-bg: rgba(127, 29, 29, 0.35);
   --danger-border: rgba(248, 113, 113, 0.45);
-  --font-serif: var(--font-oswald), "Oswald", "Inter", system-ui, sans-serif;
-  --font-sans: var(--font-inter), "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-serif: "Oswald", "Inter", system-ui, sans-serif;
+  --font-sans: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
   --bottom-nav-h: 68px;
   --top-bar-h: 58px;
   --shadow-editorial: 0 24px 60px rgba(0, 0, 0, 0.75);
