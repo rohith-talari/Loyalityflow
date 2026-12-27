@@ -37,7 +37,7 @@ export default function LoginPage() {
       } else if (d.salon_id) {
         window.location.href = `/dashboard?salonId=${encodeURIComponent(d.salon_id)}`;
       } else {
-        window.location.href = "/settings";
+        window.location.href = "/salons";
       }
     } catch (err) {
       setError((err as Error).message);

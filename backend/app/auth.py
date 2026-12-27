@@ -1174,12 +1174,15 @@ def change_password():
 
 @auth.get("/api/admin/salons")
 def admin_list_salons():
+    from .security import format_salon_code
+
     admin = require_platform_admin()
     if not admin:
         return fail("Platform admin access required", 403)
     items = [
         {
             "id": str(s["id"]),
+            "salon_code": format_salon_code(s["id"]),
             "name": s["name"],
             "timezone": s["timezone"],
             "is_active": s["is_active"],
@@ -1193,18 +1196,85 @@ def admin_list_salons():
     return jsonify({"items": items})
 
 
+@auth.patch("/api/admin/salons/<salon_id>")
+def admin_update_salon(salon_id):
+    from .security import format_salon_code
+
+    admin = require_platform_admin()
+    if not admin:
+        return fail("Platform admin access required", 403)
+    try:
+        sid = uuid.UUID(str(salon_id))
+    except ValueError:
+        return fail("Invalid salon_id", 400)
+    set_tenant_context(sid)
+    salon = db.session.get(Salon, sid)
+    if not salon:
+        return fail("Salon not found", 404)
+    data = request.get_json(silent=True) or {}
+    changes = {}
+    if "is_active" in data:
+        if type(data["is_active"]) is not bool:
+            return fail("is_active must be true or false")
+        salon.is_active = data["is_active"]
+        changes["is_active"] = salon.is_active
+    if "name" in data:
+        name = str(data["name"]).strip()
+        if not 0 < len(name) <= 160:
+            return fail("Salon name must be 1-160 characters")
+        salon.name = name
+        changes["name"] = name
+    if not changes:
+        return fail("No supported fields provided")
+    record_audit(
+        "admin.salon.updated",
+        salon_id=salon.id,
+        actor_staff_id=admin.id,
+        actor_type="staff",
+        entity_type="salon",
+        entity_id=salon.id,
+        metadata=changes,
+    )
+    db.session.commit()
+    return jsonify(
+        {
+            "id": str(salon.id),
+            "salon_code": format_salon_code(salon.id),
+            "name": salon.name,
+            "is_active": salon.is_active,
+            "updated": changes,
+        }
+    )
+
+
 @auth.post("/api/admin/salons")
 def admin_create_salon():
+    from .security import format_salon_code
+
     admin = require_platform_admin()
     if not admin:
         return fail("Platform admin access required", 403)
     data = request.get_json(silent=True) or {}
     name = str(data.get("name", "")).strip()
     tz_name = str(data.get("timezone", "Asia/Kolkata")).strip() or "Asia/Kolkata"
+    address = str(data.get("address", "")).strip()
+    salon_email = str(data.get("email", "")).strip().lower()
     if not 0 < len(name) <= 160:
         return fail("Salon name is required (1-160 characters)")
+    if len(address) > 300:
+        return fail("Salon address must be at most 300 characters")
+    if salon_email and ("@" not in salon_email or "." not in salon_email.split("@")[-1] or len(salon_email) > 255):
+        return fail("Invalid salon email")
     if not validate_timezone(tz_name):
         return fail("Invalid IANA timezone")
+
+    raw_lat = data.get("latitude")
+    raw_lng = data.get("longitude")
+    coords = None
+    if raw_lat not in (None, "") or raw_lng not in (None, ""):
+        coords = parse_coordinates(raw_lat, raw_lng)
+        if not coords:
+            return fail("Provide valid latitude and longitude coordinates")
 
     cooldown = data.get("cooldown_hours", current_app.config["VISIT_COOLDOWN_HOURS"])
     if type(cooldown) is not int or not 0 <= cooldown <= 168:
@@ -1213,6 +1283,14 @@ def admin_create_salon():
     new_salon_id = create_salon_row(name=name, timezone=tz_name, cooldown_hours=cooldown)
     set_tenant_context(new_salon_id)
     salon = db.session.get(Salon, new_salon_id)
+    if address:
+        salon.address = address
+    if coords:
+        salon.latitude, salon.longitude = coords
+    salon.email_from_name = name[:120]
+    if salon_email:
+        salon.email = salon_email
+        salon.reply_to_email = salon_email
     program = LoyaltyProgram(
         salon_id=salon.id,
         stamps_required=int(data.get("stamps_required", current_app.config["DEFAULT_STAMPS_REQUIRED"])),
@@ -1230,7 +1308,11 @@ def admin_create_salon():
         if not creds:
             db.session.rollback()
             return fail("Provide a valid owner_email and owner_password (10+ characters)")
-        owner = Staff(salon_id=salon.id, email=creds[0], full_name="Owner", role="owner")
+        if not salon.email:
+            salon.email = creds[0]
+        if not salon.reply_to_email:
+            salon.reply_to_email = creds[0]
+        owner = Staff(salon_id=salon.id, email=creds[0], full_name=str(data.get("owner_name", "Owner")).strip()[:160] or "Owner", role="owner")
         db.session.add(owner)
         db.session.flush()
         db.session.add(
@@ -1264,6 +1346,7 @@ def admin_create_salon():
         jsonify(
             {
                 "id": str(salon.id),
+                "salon_code": format_salon_code(salon.id),
                 "name": salon.name,
                 "timezone": salon.timezone,
                 "owner_id": str(owner.id) if owner else None,

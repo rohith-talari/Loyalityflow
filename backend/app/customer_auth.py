@@ -1627,14 +1627,34 @@ def join_salon_one_tap():
         resp.set_data(json.dumps(payload))
         return resp
 
+    # Carry forward saved phone/DOB from an existing card on this account so customers
+    # don't re-enter details when joining a new salon. Marketing & SMS consent stay separate per salon.
+    carry_phone = None
+    carry_birthday = None
+    for prev in my_salons_rows(account.id):
+        if str(prev["salon_id"]) == str(salon.id):
+            continue
+        with tenant_context(prev["salon_id"]):
+            prev_prof = db.session.get(CustomerProfile, prev["customer_id"])
+            if prev_prof:
+                if not carry_phone and prev_prof.phone:
+                    carry_phone = prev_prof.phone
+                if not carry_birthday and prev_prof.birthday:
+                    carry_birthday = prev_prof.birthday
+        if carry_phone and carry_birthday:
+            break
+
     now = utcnow()
     ref_code = str(data.get("ref") or "").strip().upper()[:16] or None
+    set_tenant_context(salon.id)
     customer = _create_customer_card_at_salon(
         salon=salon,
         email=account.email,
         display_name=account.display_name or account.email.split("@")[0],
         now=now,
         account_id=account.id,
+        phone=carry_phone,
+        birthday=carry_birthday,
         ref_code_input=ref_code,
         marketing_ok=False,
         sms_ok=False,

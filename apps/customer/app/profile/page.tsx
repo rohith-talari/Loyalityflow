@@ -269,8 +269,7 @@ export default function ProfilePage() {
               </p>
             ) : !profile.sms_verification_available ? (
               <p className="small muted" style={{ marginBottom: 0 }}>
-                SMS verification activates once SMS keys (Twilio or a webhook) are configured on the server. Your
-                stamp card still works with your verified email.
+                SMS verification isn&apos;t active for this server yet. Your stamp card still works with your verified email.
               </p>
             ) : !phoneCodeSent ? (
               <div className="item">
@@ -325,6 +324,9 @@ export default function ProfilePage() {
 
           <section className="panel">
             <h3 style={{ marginTop: 0 }}>Reminders &amp; salon updates</h3>
+            <p className="muted small" style={{ marginTop: 0 }}>
+              These preferences apply to <strong>{profile.salon}</strong> only.
+            </p>
             <div className="item">
               <div>
                 <strong>Email reminders &amp; updates</strong>

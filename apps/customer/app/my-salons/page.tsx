@@ -6,6 +6,7 @@ import { CustomerShell, LoadingPanel } from "../../lib/ui";
 
 type JoinedSalon = {
   salon_id: string;
+  salon_code?: string;
   salon_name: string;
   salon_timezone: string;
   customer_id: string;
@@ -106,6 +107,7 @@ export default function MySalonsPage() {
                 </div>
                 <p className="mono muted small" style={{ margin: "0 0 8px" }}>
                   ID: {s.member_code}
+                  {s.salon_code ? ` · ${s.salon_code}` : ""}
                 </p>
                 <p className="small" style={{ margin: "0 0 12px" }}>
                   <strong>{s.stamps_balance}</strong> stamps • {s.lifetime_stamps} lifetime

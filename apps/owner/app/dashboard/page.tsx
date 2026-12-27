@@ -2,7 +2,6 @@
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, ownerFetch } from "../../lib/api";
-import { ownerPath } from "../../lib/paths";
 import { LoadingPanel, OwnerShell, formatLocalDateTime } from "../../lib/ui";
 
 type MeResponse = {
@@ -72,7 +71,7 @@ export default function DashboardPage() {
         setSalonId(chosen);
       })
       .catch(() => {
-        window.location.href = ownerPath("/login");
+        window.location.href = "/login";
       });
   }, []);
 
@@ -90,7 +89,7 @@ export default function DashboardPage() {
       setError("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
-        window.location.href = ownerPath("/login");
+        window.location.href = "/login";
         return;
       }
       setError((e as Error).message);
@@ -108,7 +107,7 @@ export default function DashboardPage() {
 
   async function logout() {
     await ownerFetch("/api/auth/logout", { body: {}, skipRefresh: true }).catch(() => {});
-    window.location.href = ownerPath("/login");
+    window.location.href = "/login";
   }
 
   return (
@@ -123,9 +122,16 @@ export default function DashboardPage() {
             {me?.user.email} ({me?.user.role})
           </p>
         </div>
-        <button type="button" className="button secondary" onClick={logout}>
-          Log out
-        </button>
+        <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+          {me?.user.role === "platform_admin" && (
+            <Link href="/salons" className="button secondary">
+              All Salons
+            </Link>
+          )}
+          <button type="button" className="button secondary" onClick={logout}>
+            Log out
+          </button>
+        </div>
       </div>
 
       {me && me.salons.length > 1 && (

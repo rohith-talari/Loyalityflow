@@ -236,10 +236,19 @@ export default function SettingsPage() {
 
   return (
     <OwnerShell title="SETTINGS" brandName={data?.salon.name} salonId={salonId}>
-      <p className="eyebrow">Configuration</p>
-      <h1 className="title">
-        Salon <em>settings.</em>
-      </h1>
+      <div className="row between" style={{ gap: 8, flexWrap: "wrap" }}>
+        <div>
+          <p className="eyebrow">Configuration</p>
+          <h1 className="title" style={{ marginTop: 0 }}>
+            Salon <em>settings.</em>
+          </h1>
+        </div>
+        {isAdmin && (
+          <Link href="/salons" className="button secondary">
+            ← All Salons
+          </Link>
+        )}
+      </div>
 
       {notice && (
         <p className={`toast ${notice.kind === "error" ? "error" : "ok"}`} role="status">
