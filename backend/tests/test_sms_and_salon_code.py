@@ -1,10 +1,13 @@
-"""Tests for SMS fixes (Indian phone normalization + error reporting), salon codes, and reply-to OTP/update emails."""
-from unittest.mock import patch
+"""Tests for SMS fixes (Brevo SMS, Indian phone normalization + error reporting), salon codes, and reply-to OTP/update emails."""
+import io
+import json
+import urllib.error
+from unittest.mock import MagicMock, patch
 
 from app.email_provider import EmailSendResult
 from app.models import Message
 from app.security import format_salon_code
-from app.sms import deliver_sms, get_last_sms_error, normalize_phone
+from app.sms import deliver_sms, get_last_sms_error, normalize_phone, sms_provider_status
 from app.tasks import send_otp_email
 
 
@@ -22,6 +25,8 @@ def test_format_salon_code_deterministic_and_normalize_indian_phone():
 
 def test_sms_unconfigured_reports_honest_error(app):
     with app.app_context():
+        app.config["SMS_PROVIDER"] = ""
+        app.config["BREVO_SMS_ENABLED"] = False
         app.config["TWILIO_ACCOUNT_SID"] = ""
         app.config["SMS_WEBHOOK_URL"] = ""
         app.config["DEV_LOG_SMS"] = False
@@ -29,7 +34,89 @@ def test_sms_unconfigured_reports_honest_error(app):
         assert ok is False
         code, detail = get_last_sms_error()
         assert code == "sms_unconfigured"
-        assert "TWILIO_ACCOUNT_SID" in (detail or "")
+        assert "BREVO_SMS_ENABLED" in (detail or "")
+
+
+def test_brevo_sms_provider_status_payload_and_redaction(app):
+    with app.app_context():
+        app.config["SMS_PROVIDER"] = ""
+        app.config["TWILIO_ACCOUNT_SID"] = ""
+        app.config["SMS_WEBHOOK_URL"] = ""
+        app.config["DEV_LOG_SMS"] = False
+        app.config["BREVO_API_KEY"] = "xkeysib-secret1234567890-abcdef"
+        app.config["BREVO_SMS_ENABLED"] = False
+        app.config["BREVO_SMS_SENDER"] = "Loyalty Flow Salon!"
+
+        # Off by default so email-only Brevo accounts aren't unexpectedly billed or errored.
+        assert sms_provider_status() == {"configured": False, "provider": "none"}
+
+        # Explicitly enabled reuses BREVO_API_KEY.
+        app.config["BREVO_SMS_ENABLED"] = True
+        assert sms_provider_status() == {"configured": True, "provider": "brevo"}
+
+        captured = {}
+
+        def fake_urlopen(req, timeout=15):
+            captured["url"] = req.full_url
+            captured["headers"] = {k.lower(): v for k, v in req.header_items()}
+            captured["body"] = json.loads(req.data.decode("utf-8"))
+            captured["timeout"] = timeout
+            resp = MagicMock()
+            resp.status = 201
+            resp.__enter__.return_value = resp
+            resp.__exit__.return_value = False
+            return resp
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            ok = deliver_sms(
+                to="9876543210",
+                text="Your verification code is 654321.",
+                salon_name="Trend Salon",
+                salon_code="SLN-123456",
+                include_opt_out=False,
+                sms_type="transactional",
+            )
+        assert ok is True
+        assert captured["url"] == "https://api.brevo.com/v3/transactionalSMS/send"
+        assert captured["headers"]["api-key"] == "xkeysib-secret1234567890-abcdef"
+        assert captured["body"]["recipient"] == "919876543210"
+        assert captured["body"]["sender"] == "LoyaltyFlow"
+        assert len(captured["body"]["sender"]) <= 11
+        assert captured["body"]["type"] == "transactional"
+        assert captured["body"]["unicodeEnabled"] is False
+        assert "SLN-123456" in captured["body"]["content"]
+        assert "STOP" not in captured["body"]["content"]
+
+        # Marketing update with non-ASCII character (₹) flips unicodeEnabled=True and type="marketing".
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            ok_mkt = deliver_sms(
+                to="+919876543210",
+                text="Flat ₹200 off haircuts!",
+                salon_name="Trend Salon",
+                salon_code="SLN-123456",
+                include_opt_out=True,
+            )
+        assert ok_mkt is True
+        assert captured["body"]["type"] == "marketing"
+        assert captured["body"]["unicodeEnabled"] is True
+        assert "STOP" in captured["body"]["content"]
+
+        # HTTP error must redact xkeysib-... key material.
+        err = urllib.error.HTTPError(
+            url="https://api.brevo.com/v3/transactionalSMS/send",
+            code=403,
+            msg="Forbidden",
+            hdrs={},
+            fp=io.BytesIO(b'{"message":"SMS disabled for key xkeysib-secret1234567890-abcdef"}'),
+        )
+        with patch("urllib.request.urlopen", side_effect=err):
+            ok_fail = deliver_sms(to="9876543210", text="Hi", include_opt_out=False, sms_type="transactional")
+        assert ok_fail is False
+        code, detail = get_last_sms_error()
+        assert code == "sms_send_failed"
+        assert "xkeysib-secret" not in (detail or "")
+        assert "[REDACTED_BREVO_KEY]" in (detail or "")
+        assert "Brevo SMS HTTP 403" in (detail or "")
 
 
 def test_otp_email_includes_salon_reply_to_and_salon_code(app):
@@ -115,6 +202,6 @@ def test_salon_updates_share_to_email_and_sms_with_salon_code_and_reply_to(
         sms_msg = Message.query.filter_by(salon_id=salon.id, channel="sms").one()
         email_msg = Message.query.filter_by(salon_id=salon.id, channel="email").one()
         assert sms_msg.status == "failed"
-        assert "TWILIO_ACCOUNT_SID" in (sms_msg.last_error or "")
+        assert "BREVO_SMS_ENABLED" in (sms_msg.last_error or "")
         assert expected_code in email_msg.subject
         assert expected_code in email_msg.text

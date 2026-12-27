@@ -1724,6 +1724,7 @@ def phone_request_code():
             salon_name=salon.name,
             salon_code=s_code,
             include_opt_out=False,
+            sms_type="transactional",
         )
     except Exception as exc:
         current_app.logger.warning("phone_otp_sms_failed", extra={"fields": {"error": str(exc)[:160]}})

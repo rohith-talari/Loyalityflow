@@ -46,8 +46,11 @@ services:
       - { key: EMAIL_FROM_NAME, value: "LoyaltyFlow" }
       - { key: EMAIL_DAILY_GLOBAL_LIMIT, value: "300" }
       - { key: EMAIL_OTP_RESERVED_DAILY, value: "100" }
-      # SMS delivery (set Twilio OR SMS_WEBHOOK_URL + optional SMS_WEBHOOK_TOKEN).
+      # SMS delivery (set BREVO_SMS_ENABLED=true to reuse BREVO_API_KEY, OR Twilio, OR SMS_WEBHOOK_URL).
+      - { key: SMS_PROVIDER, value: "" }
       - { key: DEFAULT_SMS_COUNTRY_CODE, value: "+91" }
+      - { key: BREVO_SMS_ENABLED, value: "false" }
+      - { key: BREVO_SMS_SENDER, value: "LoyaltyFlow" }
       - { key: TWILIO_ACCOUNT_SID, sync: false }
       - { key: TWILIO_AUTH_TOKEN, sync: false }
       - { key: TWILIO_FROM_NUMBER, sync: false }

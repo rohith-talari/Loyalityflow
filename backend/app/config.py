@@ -145,7 +145,14 @@ class Config:
     SMTP_USER = os.environ.get("SMTP_USER", "")
     SMTP_PASSWORD = os.environ.get("SMTP_PASSWORD", "")
 
-    # SMS delivery (Twilio REST API or generic webhook; optional dev console logging)
+    # SMS delivery (Brevo Transactional SMS API, Twilio REST API, generic webhook, or local dev console logging)
+    SMS_PROVIDER = os.environ.get("SMS_PROVIDER", "").strip().lower()
+    DEFAULT_SMS_COUNTRY_CODE = os.environ.get("DEFAULT_SMS_COUNTRY_CODE", "+91").strip()
+    BREVO_SMS_ENABLED = _bool("BREVO_SMS_ENABLED", False)
+    BREVO_SMS_API_URL = os.environ.get(
+        "BREVO_SMS_API_URL", "https://api.brevo.com/v3/transactionalSMS/send"
+    ).strip()
+    BREVO_SMS_SENDER = os.environ.get("BREVO_SMS_SENDER", "LoyaltyFlow").strip()
     TWILIO_ACCOUNT_SID = os.environ.get("TWILIO_ACCOUNT_SID", "")
     TWILIO_AUTH_TOKEN = os.environ.get("TWILIO_AUTH_TOKEN", "")
     TWILIO_FROM_NUMBER = os.environ.get("TWILIO_FROM_NUMBER", "")

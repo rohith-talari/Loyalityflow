@@ -300,7 +300,7 @@ export default function ServicesPage() {
       const deferredMsg = res.delivery.deferred ? `, ${res.delivery.deferred} queued for quota` : "";
       const smsWarn =
         sendSms && res.sms_provider && !res.sms_provider.configured
-          ? " (SMS provider not configured on server yet — set Twilio or SMS_WEBHOOK_URL.)"
+          ? " (SMS provider not configured on server yet — set BREVO_SMS_ENABLED=true, Twilio, or SMS_WEBHOOK_URL.)"
           : "";
       setNote({
         kind: res.delivery.failed > 0 && res.delivery.sent === 0 ? "error" : "ok",
@@ -777,7 +777,7 @@ export default function ServicesPage() {
                 </p>
                 {sendSms && preview.sms_provider && !preview.sms_provider.configured && (
                   <p className="small" style={{ color: "var(--danger-text)", margin: "8px 0 0" }}>
-                    SMS is not configured on this server yet — set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER (or SMS_WEBHOOK_URL) for real SMS delivery.
+                    SMS is not configured on this server yet — set BREVO_SMS_ENABLED=true (reuses BREVO_API_KEY), Twilio credentials, or SMS_WEBHOOK_URL for real SMS delivery.
                   </p>
                 )}
                 {!preview.salon_email_verified && (

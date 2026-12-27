@@ -454,7 +454,7 @@ export default function SettingsPage() {
                 </div>
                 {!data.sms_stats.provider_configured && (
                   <p className="small" style={{ color: "var(--danger-text)", margin: "4px 0 0" }}>
-                    To send real SMS, set TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER (or SMS_WEBHOOK_URL) on Render.
+                    To send real SMS, set BREVO_SMS_ENABLED=true (reuses BREVO_API_KEY), Twilio credentials (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER), or SMS_WEBHOOK_URL on Render.
                   </p>
                 )}
               </div>
