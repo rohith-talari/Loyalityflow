@@ -136,7 +136,7 @@ export default function AdminSalonsPage() {
       setAddress("");
       setNotice({
         kind: "ok",
-        text: `Provisioned "${res.name}"${res.salon_code ? ` (${res.salon_code})` : ""}. ${res.location_detected ? "Location detected from address. " : ""}Saved to database CSV registry.`,
+        text: `Added "${res.name}"${res.salon_code ? ` (${res.salon_code})` : ""}. ${res.location_detected ? "Location detected from address. " : ""}Saved to your salon list.`,
       });
       await load();
     } catch (err) {
@@ -191,7 +191,7 @@ export default function AdminSalonsPage() {
           </h1>
           {me && (
             <p className="muted small" style={{ margin: "4px 0 0" }}>
-              Signed in as <strong>{me.user.email}</strong> (platform_admin)
+              Signed in as <strong>{me.user.email}</strong> (admin)
             </p>
           )}
         </div>
@@ -239,7 +239,7 @@ export default function AdminSalonsPage() {
             <strong style={{ fontSize: 14 }}>Registered Salons CSV (Database)</strong>
             <p className="muted small" style={{ margin: "2px 0 0" }}>
               {csvMeta
-                ? `${csvMeta.row_count} salon(s) saved in PostgreSQL (${csvMeta.filename})${csvMeta.updated_at ? ` · Updated ${new Date(csvMeta.updated_at).toLocaleString()}` : ""}.`
+                ? `${csvMeta.row_count} ${csvMeta.row_count === 1 ? "salon" : "salons"} saved (${csvMeta.filename})${csvMeta.updated_at ? ` · Updated ${new Date(csvMeta.updated_at).toLocaleString()}` : ""}.`
                 : "Host-only CSV snapshot stored securely in the database. Auto-updates on every salon registration and edit."}
             </p>
           </div>
@@ -313,13 +313,13 @@ export default function AdminSalonsPage() {
       )}
 
       <form className="panel" onSubmit={createSalon}>
-        <h2 style={{ marginTop: 0 }}>Provision a new salon</h2>
+        <h2 style={{ marginTop: 0 }}>Add a new salon</h2>
         <p className="muted small" style={{ marginTop: 0 }}>
-          Every salon gets its own isolated PostgreSQL tenant (RLS), rotating 60-minute QR, customer list, menu, and owner login.
+          Each salon gets its own QR, menu, customer list, and owner login.
         </p>
         <label htmlFor="ps-name">
           Salon name
-          <input id="ps-name" className="field" name="name" maxLength={160} required placeholder="Velvet Lounge" />
+          <input id="ps-name" className="field" name="name" maxLength={160} required placeholder="Your salon name" />
         </label>
         <label htmlFor="ps-address">
           Salon address (optional)
@@ -335,7 +335,7 @@ export default function AdminSalonsPage() {
           />
         </label>
         <p className="muted small" style={{ marginTop: -8, marginBottom: 14 }}>
-          Location is detected automatically on the server from the salon address.
+          Location is detected automatically from the salon address.
         </p>
         <div className="grid-2">
           <label htmlFor="ps-tz">

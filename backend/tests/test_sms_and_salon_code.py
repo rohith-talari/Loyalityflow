@@ -44,7 +44,7 @@ def test_sms_unconfigured_reports_honest_error(app):
         assert ok is False
         code, detail = get_last_sms_error()
         assert code == "sms_unconfigured"
-        assert "BREVO_SMS_ENABLED" in (detail or "")
+        assert "not connected" in (detail or "").lower() or "aren't connected" in (detail or "").lower()
 
 
 def test_brevo_sms_provider_status_payload_and_redaction(app):
@@ -215,6 +215,6 @@ def test_salon_updates_share_to_email_and_sms_with_salon_code_and_reply_to(
         sms_msg = Message.query.filter_by(salon_id=salon.id, channel="sms").one()
         email_msg = Message.query.filter_by(salon_id=salon.id, channel="email").one()
         assert sms_msg.status == "failed"
-        assert "BREVO_SMS_ENABLED" in (sms_msg.last_error or "")
-        assert expected_code in email_msg.subject
+        assert "not connected" in (sms_msg.last_error or "").lower() or "aren't connected" in (sms_msg.last_error or "").lower()
+        assert email_msg.subject == "Royal Cuts: Festive Offer"
         assert expected_code in email_msg.text

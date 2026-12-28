@@ -86,7 +86,7 @@ export default function CustomersPage() {
         { idempotencyKey: generateIdempotencyKey(), body: { reason: "owner_counter_reissue" } }
       );
       setReissuedUrl(d.card_url);
-      setNotice(`Rotated legacy card token for ${c.name} (v${d.token_version}).`);
+      setNotice(`Created a new card link for ${c.name}. Previous link no longer works.`);
     } catch (e) {
       setError((e as Error).message);
     }
@@ -168,12 +168,12 @@ export default function CustomersPage() {
         {verifiedCustomer && (
           <div className="toast ok" role="status" style={{ marginTop: 12, marginBottom: 0 }}>
             <div className="row between" style={{ marginBottom: 4 }}>
-              <strong>✓ Verified: {verifiedCustomer.name}</strong>
+              <strong>Verified: {verifiedCustomer.name}</strong>
               <span className="pill mono">ID: {verifiedCustomer.member_code}</span>
             </div>
             <div className="small">
               {verifiedCustomer.stamps}/{verifiedCustomer.stamps_required} stamps • {verifiedCustomer.lifetime_stamps}{" "}
-              lifetime • ★ {verifiedCustomer.badge_display}
+              lifetime • {verifiedCustomer.badge_display}
               {verifiedCustomer.available_rewards > 0
                 ? ` • ${verifiedCustomer.available_rewards} reward(s) ready`
                 : ""}
@@ -240,7 +240,7 @@ export default function CustomersPage() {
           <article className="panel" key={c.id} style={{ margin: 0 }}>
             <div className="row between" style={{ marginBottom: 6 }}>
               <strong style={{ fontSize: 18 }}>{c.name}</strong>
-              <span className={c.reward_ready ? "pill ok" : "pill"}>★ {c.badge_display}</span>
+              <span className={c.reward_ready ? "pill ok" : "pill"}>{c.badge_display}</span>
             </div>
             <p className="mono muted small" style={{ margin: "0 0 6px" }}>
               ID: {c.member_code}
@@ -257,7 +257,7 @@ export default function CustomersPage() {
             </p>
             <div className="grid-2">
               <button type="button" className="button secondary" onClick={() => void reissue(c)}>
-                Rotate token
+                Reset card link
               </button>
               {!c.opted_out_at && (
                 <button type="button" className="button danger" onClick={() => void optOut(c)}>

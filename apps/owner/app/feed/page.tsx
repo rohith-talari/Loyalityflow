@@ -194,7 +194,7 @@ export default function FeedPage() {
               <span className={v.status === "voided" ? "pill warn" : "pill ok"}>{v.status}</span>
             </div>
             <div className="row" style={{ gap: 6, marginBottom: 8 }}>
-              <span className="pill">★ {v.loyalty_badge}</span>
+              <span className="pill">{v.loyalty_badge}</span>
               <span className="pill">{v.stamps_balance} stamps</span>
               {v.distance_meters !== null && <span className="pill">{v.distance_meters} m</span>}
               {v.triggered_referral && <span className="pill ok">Referral</span>}

@@ -517,7 +517,7 @@ def owner_billing_create_order(salon_id):
     if not (p["key_id"] and p["key_secret"]):
         return jsonify(
             {
-                "error": "Razorpay payments are not configured on this server yet.",
+                "error": "Online payments aren't available yet. Please contact support to renew your plan.",
                 "code": "payments_not_configured",
             }
         ), 503

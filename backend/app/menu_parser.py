@@ -427,12 +427,13 @@ def extract_services_from_photo(jpeg_bytes: bytes, cfg) -> dict:
     else:
         reasons.append("MENU_OCR_ENABLED is false")
 
+    logger.info("menu_photo_extraction_unavailable", extra={"fields": {"reasons": "; ".join(reasons)}})
     return {
         "extractor": "none",
         "extracted_text": None,
         "services": [],
         "message": (
-            f"Photo saved. Automatic extraction did not succeed ({'; '.join(reasons)}). "
-            "You can also paste menu text below to convert into your template."
+            "Photo saved. Automatic menu reading isn't available right now. "
+            "Please paste your menu text below to convert it into your template."
         ),
     }

@@ -97,7 +97,7 @@ def _otp_delivery_failure():
             502,
             "email_send_failed",
         )
-    return _fail("Email delivery is not configured on this server yet.", 503, "email_unconfigured")
+    return _fail("Verification emails can't be sent right now. Please try again shortly or contact support.", 503, "email_unconfigured")
 
 
 def validate_signup_phone(raw_phone: str | None) -> tuple[str | None, str | None]:
@@ -1708,7 +1708,7 @@ def phone_request_code():
 
     if not sms_provider_status()["configured"]:
         return _fail(
-            "SMS verification isn't active on this server yet. Your stamp card still works with your verified email.",
+            "Text verification isn't available yet. Your card still works with your verified email.",
             503,
             "sms_unconfigured",
         )

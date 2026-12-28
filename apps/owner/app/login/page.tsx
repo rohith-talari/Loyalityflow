@@ -59,7 +59,7 @@ export default function LoginPage() {
       <h1 className="title">
         Owner &amp; staff <em>sign in.</em>
       </h1>
-      <p className="subtitle">Protected with HttpOnly JWT cookies, rotating refresh tokens, and CSRF validation.</p>
+      <p className="subtitle">Sign in to manage your counter QR, stamp cards, and menu.</p>
 
       {notice && (
         <p className="toast ok" role="status">

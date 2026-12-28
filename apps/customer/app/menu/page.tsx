@@ -144,7 +144,7 @@ export default function MenuPage() {
               <div className="item" key={s.id} style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>
                 <div style={{ minWidth: 0 }}>
                   <strong style={{ display: "block" }}>
-                    {s.is_featured ? "★ " : ""}
+                    {s.is_featured && <span className="pill" style={{ marginRight: 6, fontSize: 10 }}>Popular</span>}
                     {s.name}
                   </strong>
                   <span className="muted small">

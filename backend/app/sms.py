@@ -249,7 +249,7 @@ def deliver_sms(
 
     _sms_error_local.last = (
         "sms_unconfigured",
-        "SMS is not configured on this server (set BREVO_SMS_ENABLED=true with BREVO_API_KEY, Twilio credentials, or SMS_WEBHOOK_URL).",
+        "SMS reminders aren't connected yet. Please contact support to enable text messages.",
     )
     return False
 

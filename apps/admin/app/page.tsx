@@ -94,7 +94,7 @@ export default function HostDashboardPage() {
       );
       setNotice(
         r.skipped
-          ? "Razorpay keys not configured yet — reconciliation skipped."
+          ? "Online payments are not set up yet."
           : `Checked ${r.checked} pending order(s): ${r.activated} activated, ${r.held_revoked} held (revoked).`
       );
       await load();
@@ -117,7 +117,7 @@ export default function HostDashboardPage() {
       <header style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap", marginBottom: 18 }}>
         <div>
           <p style={{ margin: 0, fontSize: 11, color: "var(--muted)", letterSpacing: "0.14em", textTransform: "uppercase" }}>
-            Host Console · Owners Only Billing
+            Host Admin
           </p>
           <h1 style={{ margin: "4px 0 0", fontSize: 28 }}>Salons &amp; Subscriptions</h1>
         </div>
@@ -126,7 +126,7 @@ export default function HostDashboardPage() {
           <Link href="/system" className="btn secondary">System Health</Link>
           <Link href="/audit" className="btn secondary">Audit Log</Link>
           <button type="button" className="btn secondary" disabled={busy} onClick={() => void reconcile()}>
-            Reconcile Payments
+            Check pending payments
           </button>
           <button type="button" className="btn secondary" onClick={() => void logout()}>Log Out</button>
         </div>
@@ -150,7 +150,7 @@ export default function HostDashboardPage() {
 
           <section className="card" style={{ marginBottom: 16, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", justifyContent: "space-between" }}>
             <div style={{ fontSize: 13, color: "var(--muted)" }}>
-              Current plan price (server-set): <strong style={{ color: "var(--text)" }}>{formatInr(data.pricing.amount_paise)} / {data.pricing.period_days} days</strong> · On-demand DB CSV exports:
+              Premium plan: <strong style={{ color: "var(--text)" }}>{formatInr(data.pricing.amount_paise)} / {data.pricing.period_days} days</strong> · Downloads:
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button type="button" className="btn secondary" disabled={busy} onClick={() => void doExport("salons")}>Salons CSV</button>

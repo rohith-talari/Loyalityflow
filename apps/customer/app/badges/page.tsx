@@ -48,7 +48,6 @@ export default function BadgesPage() {
   }, []);
 
   const earnedBadges = data?.badges.filter((b) => b.unlocked) ?? [];
-  const latestBadge = earnedBadges.length > 0 ? earnedBadges[earnedBadges.length - 1] : null;
 
   function dismissReview() {
     setReviewDismissed(true);
@@ -126,7 +125,6 @@ export default function BadgesPage() {
                   <div className={`lf-badge-swatch ${swatchTone}`} aria-hidden="true" />
                   <div className="row between">
                     <h2 style={{ margin: 0, fontSize: 28 }}>
-                      {b.unlocked ? "★ " : ""}
                       {b.badge}
                     </h2>
                     <span className={b.unlocked ? "pill ok" : "pill"}>

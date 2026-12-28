@@ -59,7 +59,7 @@ export default function SignupPage() {
 
   return (
     <OwnerShell title="SIGN UP" showNav={false}>
-      <p className="eyebrow">New Lounge</p>
+      <p className="eyebrow">Create your salon account</p>
       <h1 className="title">
         Register your <em>salon.</em>
       </h1>
@@ -76,7 +76,7 @@ export default function SignupPage() {
       )}
       {allowed === false && !configError && (
         <p className="toast error" role="alert">
-          Public salon registration is disabled on this server. Ask a platform administrator to provision your salon.
+          New salon signups are paused right now. Please contact support to open your account.
         </p>
       )}
       {error && (
@@ -88,7 +88,7 @@ export default function SignupPage() {
         <form className="panel" onSubmit={submit}>
           <label htmlFor="s-name">
             Salon name
-            <input id="s-name" className="field" name="salon_name" maxLength={160} required placeholder="Trend Studio" />
+            <input id="s-name" className="field" name="salon_name" maxLength={160} required placeholder="Your salon name" />
           </label>
           <label htmlFor="s-address">
             Salon address
@@ -112,7 +112,7 @@ export default function SignupPage() {
             <input id="s-owner" className="field" name="full_name" maxLength={160} defaultValue="Owner" />
           </label>
           <label htmlFor="s-tz">
-            IANA timezone
+            Timezone
             <input id="s-tz" className="field mono" name="timezone" list="tz-list" defaultValue="Asia/Kolkata" required />
             <datalist id="tz-list">
               {COMMON_TIMEZONES.map((tz) => (

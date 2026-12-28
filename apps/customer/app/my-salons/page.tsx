@@ -103,14 +103,14 @@ export default function MySalonsPage() {
               <section className="panel" key={s.salon_id} style={{ margin: 0 }}>
                 <div className="row between" style={{ marginBottom: 6 }}>
                   <strong style={{ fontSize: 18 }}>{s.salon_name}</strong>
-                  <span className="pill">★ {s.loyalty_badge}</span>
+                  <span className="pill">{s.loyalty_badge}</span>
                 </div>
                 <p className="mono muted small" style={{ margin: "0 0 8px" }}>
                   ID: {s.member_code}
                   {s.salon_code ? ` · ${s.salon_code}` : ""}
                 </p>
                 <p className="small" style={{ margin: "0 0 12px" }}>
-                  <strong>{s.stamps_balance}</strong> stamps • {s.lifetime_stamps} lifetime
+                  <strong>{s.stamps_balance}</strong> {s.stamps_balance === 1 ? "stamp" : "stamps"} • {s.lifetime_stamps} lifetime
                 </p>
                 <div className="grid-2">
                   <button

@@ -540,7 +540,7 @@ export default function ScanPage() {
           <h2>{friendlyError.title}</h2>
           {friendlyError.showBronzeBadge && (
             <div>
-              <span className="badge-hero bronze">★ Bronze badge unlocked</span>
+              <span className="badge-hero bronze">Bronze badge unlocked</span>
             </div>
           )}
           <p className="muted small" style={{ margin: "10px 0 18px" }}>
@@ -602,7 +602,7 @@ export default function ScanPage() {
             )}
 
             <div className="row" style={{ justifyContent: "center", gap: 8, flexWrap: "wrap", margin: "8px 0 4px" }}>
-              <span className={badgeClass(result.loyalty_badge)}>★ {result.loyalty_badge} badge</span>
+              <span className={badgeClass(result.loyalty_badge)}>{result.loyalty_badge} badge</span>
               <span className="pill mono">ID: {result.member_code}</span>
             </div>
 

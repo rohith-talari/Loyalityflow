@@ -175,7 +175,7 @@ export default function CardPage() {
               <span className="pill mono" title="Show or tell this ID to salon staff to verify">
                 ID: {card.member_code}
               </span>
-              <span className={badgePillClass(card.loyalty_badge, card.reward_ready)}>★ {card.badge_display}</span>
+              <span className={badgePillClass(card.loyalty_badge, card.reward_ready)}>{card.badge_display}</span>
             </div>
             <Stamps filled={card.stamps} total={card.required} />
             <p style={{ margin: "0 0 6px" }}>
@@ -257,7 +257,7 @@ export default function CardPage() {
             <section className="panel">
               <h2 style={{ fontSize: 24 }}>Bring a friend</h2>
               <p className="muted small" style={{ marginTop: 0 }}>
-                Earn <strong>{card.referral_bonus_stamps}</strong> bonus stamp per friend who visits, and complete your{" "}
+                Earn <strong>{card.referral_bonus_stamps}</strong> bonus {card.referral_bonus_stamps === 1 ? "stamp" : "stamps"} per friend who visits, and complete your{" "}
                 <strong>next badge</strong> after every <strong>{card.referrals_per_badge ?? 3}</strong> friends who
                 visit this salon.
                 <br />

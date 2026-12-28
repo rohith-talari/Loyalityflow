@@ -6,6 +6,6 @@
 
 **Pilot offer (suggestion, set your own).** 30 days free, then ₹499 per month per branch. Review repeat visits and redemptions together at day 30.
 
-**Privacy.** Clients opt in to marketing email and can unsubscribe. SMS is not built yet, so don't promise it.
+**Privacy.** Clients opt in to marketing email and can unsubscribe. SMS reminders require setup and DLT registration before enabling for clients.
 
 **Why switch.** Cards can't be lost, double scans are blocked, rewards are tracked, and every stamp is on record.
