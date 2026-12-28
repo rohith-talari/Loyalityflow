@@ -54,7 +54,15 @@ type SettingsData = {
     global_marketing_remaining?: number;
     otp_reserved_daily?: number;
   };
-  sms_stats?: { opted_in: number; provider_configured: boolean; provider: string };
+  sms_stats?: {
+    opted_in: number;
+    provider_configured: boolean;
+    provider: string;
+    daily_limit?: number;
+    sent_today?: number;
+    global_marketing_remaining?: number;
+    otp_reserved_daily?: number;
+  };
   staff: { id: string; email: string; full_name: string; role: string; active: boolean }[];
 };
 
@@ -516,7 +524,7 @@ export default function SettingsPage() {
             {data.email_stats.daily_limit !== undefined && (
               <div className="row between muted small" style={{ margin: "0 0 6px" }}>
                 <span>
-                  Sent today: {data.email_stats.sent_today ?? 0}/{data.email_stats.daily_limit}
+                  Email sent today: {data.email_stats.sent_today ?? 0}/{data.email_stats.daily_limit}
                 </span>
                 <span>
                   Shared left: {data.email_stats.global_marketing_remaining ?? 0} ({data.email_stats.otp_reserved_daily ?? 0} OTP reserved)
@@ -529,6 +537,19 @@ export default function SettingsPage() {
                   <span>SMS opt-in: {data.sms_stats.opted_in}</span>
                   <span>SMS: {data.sms_stats.provider_configured ? data.sms_stats.provider : "not set"}</span>
                 </div>
+                {data.sms_stats.daily_limit !== undefined && (
+                  <div className="row between muted small" style={{ marginTop: 4 }}>
+                    <span>
+                      SMS sent today: {data.sms_stats.sent_today ?? 0}/{data.sms_stats.daily_limit}
+                    </span>
+                    <span>
+                      Shared SMS left: {data.sms_stats.global_marketing_remaining ?? 0} ({data.sms_stats.otp_reserved_daily ?? 0} OTP reserved)
+                    </span>
+                  </div>
+                )}
+                <p className="muted small" style={{ margin: "4px 0 0" }}>
+                  Daily email and SMS quotas are set per salon by the platform host.
+                </p>
                 {!data.sms_stats.provider_configured && (
                   <p className="small" style={{ color: "var(--danger-text)", margin: "4px 0 0" }}>
                     To send real SMS, set BREVO_SMS_ENABLED=true (reuses BREVO_API_KEY), Twilio credentials (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, TWILIO_FROM_NUMBER), or SMS_WEBHOOK_URL on Render.

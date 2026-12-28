@@ -1863,7 +1863,8 @@ def get_salon_settings(salon_id):
                 "reply_to_email": salon.reply_to_email or "",
                 "google_review_url": __import__("app.google_review", fromlist=["get_salon_google_review_url"]).get_salon_google_review_url(salon.id) or "",
                 "google_review_supported": __import__("app.google_review", fromlist=["has_google_review_column"]).has_google_review_column(),
-                "daily_email_limit": int(salon.daily_email_limit or 100),
+                "daily_email_limit": int(salon.daily_email_limit if salon.daily_email_limit is not None else 100),
+                "daily_sms_limit": int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50),
                 "privacy_policy_version": salon.privacy_policy_version,
             },
             "program": {
@@ -1894,6 +1895,10 @@ def get_salon_settings(salon_id):
                 ).count(),
                 "provider_configured": __import__("app.sms", fromlist=["sms_provider_status"]).sms_provider_status(current_app.config)["configured"],
                 "provider": __import__("app.sms", fromlist=["sms_provider_status"]).sms_provider_status(current_app.config)["provider"],
+                "daily_limit": int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50),
+                "sent_today": __import__("app.sms", fromlist=["salon_marketing_sms_sent_today"]).salon_marketing_sms_sent_today(salon.id),
+                "global_marketing_remaining": __import__("app.sms", fromlist=["get_sms_quota_snapshot"]).get_sms_quota_snapshot(current_app.config)["marketing_remaining"],
+                "otp_reserved_daily": __import__("app.sms", fromlist=["get_sms_quota_snapshot"]).get_sms_quota_snapshot(current_app.config)["otp_reserved"],
             },
             "staff": [
                 {
@@ -2021,12 +2026,8 @@ def update_salon_settings(salon_id):
         if not set_salon_google_review_url(salon.id, cleaned_url):
             return fail("Database migration 0011 is required before saving Google review links.", 409)
         changes["google_review_url"] = cleaned_url
-    if "daily_email_limit" in data:
-        val = data["daily_email_limit"]
-        if type(val) is not int or not 1 <= val <= 50000:
-            return fail("daily_email_limit must be an integer between 1 and 50000")
-        salon.daily_email_limit = val
-        changes["daily_email_limit"] = val
+    if "daily_email_limit" in data or "daily_sms_limit" in data:
+        return fail("Daily email and SMS quotas are managed by the platform host and cannot be changed here.", 403)
 
     # Optional program fields in the same PATCH request
     if "stamps_required" in data:

@@ -693,18 +693,38 @@ def host_list_salons():
     q = str(request.args.get("q") or "")
     status = str(request.args.get("status") or "")
     plan = str(request.args.get("plan") or "")
-    items = _fetch_admin_salons(session_id=sess["sid"], q=q, status_filter=status, plan_filter=plan)
+    try:
+        page = max(1, int(request.args.get("page") or 1))
+    except (ValueError, TypeError):
+        page = 1
+    try:
+        page_size = max(1, min(100, int(request.args.get("page_size") or 25)))
+    except (ValueError, TypeError):
+        page_size = 25
+
+    all_items = _fetch_admin_salons(session_id=sess["sid"], q=q, status_filter=status, plan_filter=plan)
+    total = len(all_items)
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, total_pages)
+    start = (page - 1) * page_size
+    items = all_items[start : start + page_size]
     return jsonify(
         {
             "items": items,
+            "pagination": {
+                "page": page,
+                "page_size": page_size,
+                "total": total,
+                "total_pages": total_pages,
+            },
             "summary": {
-                "total": len(items),
-                "active": sum(1 for x in items if x["status"] == "active"),
-                "free": sum(1 for x in items if x["status"] == "free"),
-                "expired": sum(1 for x in items if x["status"] == "expired"),
-                "revoked": sum(1 for x in items if x["status"] == "revoked"),
-                "needs_review": sum(x["needs_review_count"] for x in items),
-                "total_revenue_paise": sum(x["paid_total_paise"] for x in items),
+                "total": total,
+                "active": sum(1 for x in all_items if x["status"] == "active"),
+                "free": sum(1 for x in all_items if x["status"] == "free"),
+                "expired": sum(1 for x in all_items if x["status"] == "expired"),
+                "revoked": sum(1 for x in all_items if x["status"] == "revoked"),
+                "needs_review": sum(x["needs_review_count"] for x in all_items),
+                "total_revenue_paise": sum(x["paid_total_paise"] for x in all_items),
             },
             "pricing": {
                 "amount_paise": int(current_app.config.get("PREMIUM_PRICE_PAISE", 49900)),
@@ -800,7 +820,88 @@ def host_salon_detail(salon_id):
             .limit(50)
             .all()
         ]
-    return jsonify({"salon": salon, "events": events, "payments": payments})
+    quotas = None
+    if _is_pg():
+        qrow = db.session.execute(
+            text("SELECT * FROM lf_host_salon_quotas(:sess, :sid, :now)"),
+            {"sess": sess["sid"], "sid": sid, "now": utcnow()},
+        ).mappings().first()
+        if qrow:
+            quotas = {
+                "daily_email_limit": int(qrow["daily_email_limit"]),
+                "daily_sms_limit": int(qrow["daily_sms_limit"]),
+                "email_sent_today": int(qrow["email_sent_today"]),
+                "sms_sent_today": int(qrow["sms_sent_today"]),
+            }
+    else:
+        from .email_provider import salon_marketing_emails_sent_today
+        from .sms import salon_marketing_sms_sent_today
+
+        sal_obj = db.session.get(Salon, sid)
+        if sal_obj:
+            quotas = {
+                "daily_email_limit": int(sal_obj.daily_email_limit if sal_obj.daily_email_limit is not None else 100),
+                "daily_sms_limit": int(sal_obj.daily_sms_limit if sal_obj.daily_sms_limit is not None else 50),
+                "email_sent_today": salon_marketing_emails_sent_today(sid),
+                "sms_sent_today": salon_marketing_sms_sent_today(sid),
+            }
+    return jsonify({"salon": salon, "quotas": quotas, "events": events, "payments": payments})
+
+
+@host_admin.patch("/api/host-admin/salons/<salon_id>/quotas")
+def host_update_salon_quotas(salon_id):
+    sess = _require_host_session()
+    if not sess:
+        return _fail_auth()
+    try:
+        sid = uuid.UUID(str(salon_id))
+    except ValueError:
+        return jsonify({"error": "Invalid salon ID"}), 400
+    data = request.get_json(silent=True) or {}
+    email_limit = data.get("daily_email_limit")
+    sms_limit = data.get("daily_sms_limit")
+    if type(email_limit) is not int or not 0 <= email_limit <= 50000:
+        return jsonify({"error": "daily_email_limit must be an integer between 0 and 50000"}), 400
+    if type(sms_limit) is not int or not 0 <= sms_limit <= 50000:
+        return jsonify({"error": "daily_sms_limit must be an integer between 0 and 50000"}), 400
+    now = utcnow()
+    if _is_pg():
+        row = db.session.execute(
+            text("SELECT * FROM lf_host_update_salon_quotas(:sess, :sid, :el, :sl, :now)"),
+            {"sess": sess["sid"], "sid": sid, "el": email_limit, "sl": sms_limit, "now": now},
+        ).mappings().first()
+        if not row:
+            return jsonify({"error": "Salon not found"}), 404
+        db.session.execute(
+            text("SELECT lf_host_audit(:act, :sid, CAST(:meta AS jsonb), :iph, :ua, :now)"),
+            {
+                "act": "salon.quotas_updated",
+                "sid": str(sid),
+                "meta": json.dumps({"daily_email_limit": email_limit, "daily_sms_limit": sms_limit}),
+                "iph": _client_ip_hash(),
+                "ua": _ua(),
+                "now": now,
+            },
+        )
+        db.session.commit()
+    else:
+        sal_obj = db.session.get(Salon, sid)
+        if not sal_obj:
+            return jsonify({"error": "Salon not found"}), 404
+        sal_obj.daily_email_limit = email_limit
+        sal_obj.daily_sms_limit = sms_limit
+        db.session.add(
+            HostAdminAuditLog(
+                action="salon.quotas_updated",
+                target_salon_id=sid,
+                metadata_json={"daily_email_limit": email_limit, "daily_sms_limit": sms_limit},
+                ip_hash=_client_ip_hash(),
+                user_agent=_ua(),
+                created_at=now,
+            )
+        )
+        db.session.commit()
+    return jsonify({"ok": True, "daily_email_limit": email_limit, "daily_sms_limit": sms_limit})
 
 
 @host_admin.post("/api/host-admin/salons/<salon_id>/subscription")

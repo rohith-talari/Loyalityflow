@@ -21,6 +21,12 @@ type SalonRow = {
 
 type ListRes = {
   items: SalonRow[];
+  pagination?: {
+    page: number;
+    page_size: number;
+    total: number;
+    total_pages: number;
+  };
   summary: {
     total: number;
     active: number;
@@ -38,6 +44,7 @@ export default function HostDashboardPage() {
   const [q, setQ] = useState("");
   const [statusFilter, setStatusFilter] = useState("");
   const [planFilter, setPlanFilter] = useState("");
+  const [page, setPage] = useState(1);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -47,6 +54,8 @@ export default function HostDashboardPage() {
       if (q.trim()) sp.set("q", q.trim());
       if (statusFilter) sp.set("status", statusFilter);
       if (planFilter) sp.set("plan", planFilter);
+      sp.set("page", String(page));
+      sp.set("page_size", "25");
       const res = await adminFetch<ListRes>(`/api/host-admin/salons${sp.toString() ? `?${sp}` : ""}`);
       setData(res);
     } catch (e) {
@@ -56,7 +65,7 @@ export default function HostDashboardPage() {
       }
       setNotice((e as Error).message);
     }
-  }, [q, statusFilter, planFilter]);
+  }, [q, statusFilter, planFilter, page]);
 
   useEffect(() => {
     void load();
@@ -151,15 +160,15 @@ export default function HostDashboardPage() {
       )}
 
       <section className="card" style={{ marginBottom: 16, display: "grid", gridTemplateColumns: "2fr 1fr 1fr", gap: 8 }}>
-        <input className="field" placeholder="Search name, code, owner email…" value={q} onChange={(e) => setQ(e.target.value)} />
-        <select className="field" value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
+        <input className="field" placeholder="Search name, code, owner email…" value={q} onChange={(e) => { setQ(e.target.value); setPage(1); }} />
+        <select className="field" value={statusFilter} onChange={(e) => { setStatusFilter(e.target.value); setPage(1); }}>
           <option value="">All statuses</option>
           <option value="active">Active</option>
           <option value="free">Free</option>
           <option value="expired">Expired</option>
           <option value="revoked">Revoked</option>
         </select>
-        <select className="field" value={planFilter} onChange={(e) => setPlanFilter(e.target.value)}>
+        <select className="field" value={planFilter} onChange={(e) => { setPlanFilter(e.target.value); setPage(1); }}>
           <option value="">All plans</option>
           <option value="premium">Premium</option>
           <option value="free">Free</option>
@@ -190,6 +199,29 @@ export default function HostDashboardPage() {
           <p className="card" style={{ color: "var(--muted)" }}>No salons match your filter.</p>
         )}
       </div>
+      {data?.pagination && data.pagination.total_pages > 1 && (
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, marginTop: 14 }}>
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            Previous
+          </button>
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>
+            Page {data.pagination.page} of {data.pagination.total_pages} ({data.pagination.total} salons)
+          </span>
+          <button
+            type="button"
+            className="btn secondary"
+            disabled={page >= data.pagination.total_pages}
+            onClick={() => setPage((p) => p + 1)}
+          >
+            Next
+          </button>
+        </div>
+      )}
     </main>
   );
 }

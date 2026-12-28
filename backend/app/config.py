@@ -151,6 +151,8 @@ class Config:
     EMAIL_FROM_NAME = os.environ.get("EMAIL_FROM_NAME", os.environ.get("SMTP_FROM_NAME", "LoyaltyFlow")).strip()
     EMAIL_DAILY_GLOBAL_LIMIT = _int("EMAIL_DAILY_GLOBAL_LIMIT", 300)
     EMAIL_OTP_RESERVED_DAILY = _int("EMAIL_OTP_RESERVED_DAILY", 100)
+    SMS_DAILY_GLOBAL_LIMIT = _int("SMS_DAILY_GLOBAL_LIMIT", 200)
+    SMS_OTP_RESERVED_DAILY = _int("SMS_OTP_RESERVED_DAILY", 50)
 
     # Optional SMTP fallback settings
     SMTP_HOST = os.environ.get("SMTP_HOST", "")

@@ -252,3 +252,139 @@ def deliver_sms(
         "SMS is not configured on this server (set BREVO_SMS_ENABLED=true with BREVO_API_KEY, Twilio credentials, or SMS_WEBHOOK_URL).",
     )
     return False
+
+
+# ---------- Per-Salon & Shared Global Daily SMS Quota (reserves OTP headroom) ----------
+
+def _sms_quota_limits(cfg) -> tuple[int, int, int]:
+    daily_cap = max(1, int(cfg.get("SMS_DAILY_GLOBAL_LIMIT", 200)))
+    otp_reserved = max(0, min(daily_cap, int(cfg.get("SMS_OTP_RESERVED_DAILY", 50))))
+    marketing_cap = max(0, daily_cap - otp_reserved)
+    return daily_cap, otp_reserved, marketing_cap
+
+
+def _ensure_sms_quota_row(usage_date, daily_cap: int, now):
+    from sqlalchemy import select
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+    from .extensions import db
+    from .models import SmsQuotaUsage
+
+    ins = pg_insert if db.engine.dialect.name == "postgresql" else sqlite_insert
+    stmt = (
+        ins(SmsQuotaUsage)
+        .values(
+            usage_date=usage_date,
+            transactional_sent=0,
+            marketing_sent=0,
+            daily_cap=daily_cap,
+            updated_at=now,
+        )
+        .on_conflict_do_nothing(index_elements=["usage_date"])
+    )
+    db.session.execute(stmt)
+    row = db.session.execute(
+        select(SmsQuotaUsage).where(SmsQuotaUsage.usage_date == usage_date).with_for_update()
+    ).scalar_one()
+    row.daily_cap = daily_cap
+    return row
+
+
+def get_sms_quota_snapshot(cfg, *, now_utc=None) -> dict:
+    from datetime import datetime, timezone
+    from .extensions import db
+    from .models import SmsQuotaUsage
+
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    daily_cap, otp_reserved, marketing_cap = _sms_quota_limits(cfg)
+    row = db.session.get(SmsQuotaUsage, ref.date())
+    tx = int(row.transactional_sent) if row else 0
+    mkt = int(row.marketing_sent) if row else 0
+    total_remaining = max(0, daily_cap - (tx + mkt))
+    return {
+        "usage_date": ref.date().isoformat(),
+        "daily_cap": daily_cap,
+        "otp_reserved": otp_reserved,
+        "marketing_cap": marketing_cap,
+        "transactional_sent": tx,
+        "marketing_sent": mkt,
+        "marketing_remaining": min(total_remaining, max(0, marketing_cap - mkt)),
+        "transactional_remaining": total_remaining,
+    }
+
+
+def reserve_sms_quota(priority: str, cfg, *, now_utc=None) -> tuple[bool, str | None]:
+    from datetime import datetime, timezone
+    from .extensions import db
+
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    daily_cap, _otp_reserved, marketing_cap = _sms_quota_limits(cfg)
+    row = _ensure_sms_quota_row(ref.date(), daily_cap, ref)
+    total_used = int(row.transactional_sent) + int(row.marketing_sent)
+
+    if priority == "transactional":
+        if total_used >= daily_cap:
+            db.session.rollback()
+            return False, "global_daily_sms_quota_exhausted"
+        row.transactional_sent = int(row.transactional_sent) + 1
+        row.updated_at = ref
+        db.session.commit()
+        return True, None
+
+    if int(row.marketing_sent) >= marketing_cap or total_used >= daily_cap:
+        db.session.rollback()
+        return False, "sms_marketing_quota_reserved_for_otp"
+    row.marketing_sent = int(row.marketing_sent) + 1
+    row.updated_at = ref
+    db.session.commit()
+    return True, None
+
+
+def release_sms_quota(priority: str, *, now_utc=None) -> None:
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from .extensions import db
+    from .models import SmsQuotaUsage
+
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    row = db.session.execute(
+        select(SmsQuotaUsage).where(SmsQuotaUsage.usage_date == ref.date()).with_for_update()
+    ).scalar_one_or_none()
+    if not row:
+        return
+    if priority == "transactional" and int(row.transactional_sent) > 0:
+        row.transactional_sent = int(row.transactional_sent) - 1
+    elif priority != "transactional" and int(row.marketing_sent) > 0:
+        row.marketing_sent = int(row.marketing_sent) - 1
+    row.updated_at = ref
+    db.session.commit()
+
+
+def salon_marketing_sms_sent_today(salon_id, *, now_utc=None) -> int:
+    from datetime import datetime, timezone
+    from sqlalchemy import func
+    from .extensions import db
+    from .models import Message
+
+    ref = now_utc or datetime.now(timezone.utc)
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    start_of_day = datetime(ref.year, ref.month, ref.day, tzinfo=timezone.utc)
+    return int(
+        db.session.query(func.count(Message.id))
+        .filter(
+            Message.salon_id == salon_id,
+            Message.channel == "sms",
+            Message.priority == "marketing",
+            Message.status == "sent",
+            Message.sent_at >= start_of_day,
+        )
+        .scalar()
+        or 0
+    )

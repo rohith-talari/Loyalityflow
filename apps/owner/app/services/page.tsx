@@ -70,6 +70,11 @@ type UpdatePreview = {
   salon_remaining_today: number;
   global_marketing_remaining: number;
   otp_reserved_daily: number;
+  salon_sms_daily_limit?: number;
+  salon_sms_sent_today?: number;
+  salon_sms_remaining_today?: number;
+  global_sms_marketing_remaining?: number;
+  sms_otp_reserved_daily?: number;
   email_provider: { provider: string; configured: boolean };
   sms_provider?: { provider: string; configured: boolean };
   salon_email_verified: boolean;
@@ -793,9 +798,15 @@ export default function ServicesPage() {
                   Recipients: <strong>{preview.email_recipients}</strong> email · <strong>{preview.sms_recipients}</strong> SMS (no addresses exposed)
                 </p>
                 <p className="muted small" style={{ margin: 0 }}>
-                  Salon daily left: {preview.salon_remaining_today}/{preview.salon_daily_limit} · Shared update quota left:{" "}
+                  Email daily left: {preview.salon_remaining_today}/{preview.salon_daily_limit} · Shared email left:{" "}
                   {preview.global_marketing_remaining} ({preview.otp_reserved_daily} reserved for login codes)
                 </p>
+                {preview.salon_sms_daily_limit !== undefined && (
+                  <p className="muted small" style={{ margin: "4px 0 0" }}>
+                    SMS daily left: {preview.salon_sms_remaining_today ?? 0}/{preview.salon_sms_daily_limit} · Shared SMS left:{" "}
+                    {preview.global_sms_marketing_remaining ?? 0} ({preview.sms_otp_reserved_daily ?? 0} OTP reserved)
+                  </p>
+                )}
                 {sendSms && preview.sms_provider && !preview.sms_provider.configured && (
                   <p className="small" style={{ color: "var(--danger-text)", margin: "8px 0 0" }}>
                     SMS is not configured on this server yet — set BREVO_SMS_ENABLED=true (reuses BREVO_API_KEY), Twilio credentials, or SMS_WEBHOOK_URL for real SMS delivery.

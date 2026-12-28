@@ -17,6 +17,12 @@ type Detail = {
     revoke_reason: string | null;
     paid_total_paise: number;
   };
+  quotas?: {
+    daily_email_limit: number;
+    daily_sms_limit: number;
+    email_sent_today: number;
+    sms_sent_today: number;
+  } | null;
   events: { id: string; event_type: string; actor_type: string; reason: string | null; created_at: string }[];
   payments: {
     id: string;
@@ -40,11 +46,19 @@ export default function AdminSalonDetailPage() {
   const [confirmed, setConfirmed] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
+  const [emailLimit, setEmailLimit] = useState(100);
+  const [smsLimit, setSmsLimit] = useState(50);
+  const [quotaBusy, setQuotaBusy] = useState(false);
 
   const load = useCallback(async () => {
     if (!id) return;
     try {
-      setData(await adminFetch<Detail>(`/api/host-admin/salons/${encodeURIComponent(id)}`));
+      const detail = await adminFetch<Detail>(`/api/host-admin/salons/${encodeURIComponent(id)}`);
+      setData(detail);
+      if (detail.quotas) {
+        setEmailLimit(detail.quotas.daily_email_limit);
+        setSmsLimit(detail.quotas.daily_sms_limit);
+      }
     } catch (e) {
       if (e instanceof AdminApiError && e.status === 401) {
         window.location.href = "/login";
@@ -82,6 +96,24 @@ export default function AdminSalonDetailPage() {
     }
   }
 
+  async function saveQuotas(e: FormEvent) {
+    e.preventDefault();
+    setQuotaBusy(true);
+    setNotice("");
+    try {
+      await adminFetch(`/api/host-admin/salons/${encodeURIComponent(id)}/quotas`, {
+        method: "PATCH",
+        body: { daily_email_limit: Math.max(0, Math.floor(emailLimit)), daily_sms_limit: Math.max(0, Math.floor(smsLimit)) },
+      });
+      setNotice("Updated daily email and SMS quotas.");
+      await load();
+    } catch (err) {
+      setNotice((err as Error).message);
+    } finally {
+      setQuotaBusy(false);
+    }
+  }
+
   return (
     <main style={{ maxWidth: 960, margin: "0 auto", padding: 16 }}>
       <p style={{ marginTop: 0 }}><Link href="/" style={{ color: "var(--muted)", fontSize: 13 }}>← Back to salons</Link></p>
@@ -101,6 +133,31 @@ export default function AdminSalonDetailPage() {
               <p style={{ color: "#fca5a5", fontSize: 13, margin: "8px 0 0" }}>Revoke reason: {data.salon.revoke_reason}</p>
             )}
           </section>
+
+          <form className="card" onSubmit={saveQuotas} style={{ marginBottom: 16, display: "grid", gap: 10 }}>
+            <h2 style={{ margin: 0, fontSize: 18 }}>Daily Email &amp; SMS Quotas</h2>
+            {data.quotas && (
+              <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
+                Used today — Email: <strong>{data.quotas.email_sent_today}/{data.quotas.daily_email_limit}</strong> · SMS: <strong>{data.quotas.sms_sent_today}/{data.quotas.daily_sms_limit}</strong>
+              </p>
+            )}
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              <label style={{ fontSize: 12, color: "var(--muted)" }}>
+                Daily email limit
+                <input className="field" type="number" min={0} max={50000} value={emailLimit} onChange={(e) => setEmailLimit(Number(e.target.value) || 0)} style={{ marginTop: 4 }} />
+              </label>
+              <label style={{ fontSize: 12, color: "var(--muted)" }}>
+                Daily SMS limit
+                <input className="field" type="number" min={0} max={50000} value={smsLimit} onChange={(e) => setSmsLimit(Number(e.target.value) || 0)} style={{ marginTop: 4 }} />
+              </label>
+            </div>
+            <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
+              Set to 0 to pause marketing sends without deleting customer data. Owners can view but cannot raise these limits.
+            </p>
+            <button className="btn" disabled={quotaBusy}>
+              {quotaBusy ? "Saving…" : "Save quotas"}
+            </button>
+          </form>
 
           <form className="card" onSubmit={submitAction} style={{ marginBottom: 16, display: "grid", gap: 10 }}>
             <h2 style={{ margin: 0, fontSize: 18 }}>Subscription Controls</h2>

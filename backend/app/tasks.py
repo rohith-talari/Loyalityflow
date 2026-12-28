@@ -37,7 +37,13 @@ from .models import (
 )
 from .qr_service import ensure_daily_qr, salon_today
 from .security import format_salon_code, generate_unsubscribe_token
-from .sms import deliver_sms, get_last_sms_error
+from .sms import (
+    deliver_sms,
+    get_last_sms_error,
+    release_sms_quota,
+    reserve_sms_quota,
+    salon_marketing_sms_sent_today,
+)
 
 
 def _salon_contact_email(salon: Salon, update: SalonUpdate | None = None) -> str | None:
@@ -313,6 +319,7 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
     deferred_count = 0
     touched_updates: set = set()
     salon_sent_cache: dict = {}
+    salon_sms_sent_cache: dict = {}
 
     q = (
         db.session.query(Message, CustomerProfile, Salon)
@@ -366,6 +373,25 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
                     extra={"fields": {"salon_id": str(salon.id), "reason": quota_reason}},
                 )
                 continue
+        elif channel == "sms":
+            # 1. Per-salon daily SMS limit (leaves remaining messages queued for next window)
+            if salon.id not in salon_sms_sent_cache:
+                salon_sms_sent_cache[salon.id] = salon_marketing_sms_sent_today(salon.id, now_utc=ref_now)
+            if salon_sms_sent_cache[salon.id] >= int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50):
+                deferred_count += 1
+                continue
+
+            # 2. Shared global SMS quota (reserves OTP headroom)
+            sms_quota_ok, sms_quota_reason = reserve_sms_quota(
+                message.priority or "marketing", current_app.config, now_utc=ref_now
+            )
+            if not sms_quota_ok:
+                deferred_count += 1
+                current_app.logger.info(
+                    "marketing_sms_deferred_for_quota",
+                    extra={"fields": {"salon_id": str(salon.id), "reason": sms_quota_reason}},
+                )
+                continue
 
         message.attempts += 1
         try:
@@ -380,7 +406,9 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
                     message.sent_at = ref_now
                     sms_sent_count += 1
                     sent_count += 1
+                    salon_sms_sent_cache[salon.id] = salon_sms_sent_cache.get(salon.id, 0) + 1
                 else:
+                    release_sms_quota(message.priority or "marketing", now_utc=ref_now)
                     sms_code, sms_err = get_last_sms_error()
                     message.last_error = (sms_err or "SMS provider rejected message")[:255]
                     if sms_code == "sms_unconfigured" or message.attempts >= 5:
@@ -423,6 +451,8 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
         except (OSError, smtplib.SMTPException, urllib.error.URLError) as exc:
             if channel == "email":
                 release_email_quota(message.priority or "marketing", now_utc=ref_now)
+            elif channel == "sms":
+                release_sms_quota(message.priority or "marketing", now_utc=ref_now)
             message.last_error = str(exc)[:255]
             if message.attempts >= 5:
                 message.status = "failed"

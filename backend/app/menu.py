@@ -573,9 +573,14 @@ def preview_salon_update(salon_id):
         if send_sms
         else 0
     )
+    from .sms import get_sms_quota_snapshot, salon_marketing_sms_sent_today
+
     quota = get_quota_snapshot(current_app.config)
     sent_today = salon_marketing_emails_sent_today(sid)
-    daily_limit = int(salon.daily_email_limit or 100)
+    daily_limit = int(salon.daily_email_limit if salon.daily_email_limit is not None else 100)
+    sms_quota = get_sms_quota_snapshot(current_app.config)
+    sms_sent_today = salon_marketing_sms_sent_today(sid)
+    sms_daily_limit = int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50)
     cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
     menu_hint = f"\n\nView services & prices: {cust_base}/menu?salon={salon.id}" if cust_base else ""
     salon_code = format_salon_code(salon.id)
@@ -612,6 +617,11 @@ def preview_salon_update(salon_id):
             "salon_remaining_today": max(0, daily_limit - sent_today),
             "global_marketing_remaining": quota["marketing_remaining"],
             "otp_reserved_daily": quota["otp_reserved"],
+            "salon_sms_daily_limit": sms_daily_limit,
+            "salon_sms_sent_today": sms_sent_today,
+            "salon_sms_remaining_today": max(0, sms_daily_limit - sms_sent_today),
+            "global_sms_marketing_remaining": sms_quota["marketing_remaining"],
+            "sms_otp_reserved_daily": sms_quota["otp_reserved"],
             "email_provider": email_provider_status(current_app.config),
             "sms_provider": sms_provider_status(current_app.config),
             "salon_email_verified": bool(salon.email_verified_at),

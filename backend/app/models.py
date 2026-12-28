@@ -23,6 +23,7 @@ class Salon(db.Model):
     email = db.Column(db.String(255), nullable=True)
     email_verified_at = db.Column(UTCDateTime(), nullable=True)
     daily_email_limit = db.Column(db.Integer, nullable=False, default=100)
+    daily_sms_limit = db.Column(db.Integer, nullable=False, default=50)
     kiosk_token_hash = db.Column(db.String(64), nullable=True, unique=True)
     kiosk_token_created_at = db.Column(UTCDateTime(), nullable=True)
     timezone = db.Column(db.String(64), nullable=False, default="Asia/Kolkata")
@@ -47,7 +48,8 @@ class Salon(db.Model):
         CheckConstraint("cooldown_hours >= 0 AND cooldown_hours <= 168", name="ck_salons_cooldown_range"),
         CheckConstraint("geofence_radius_meters >= 10 AND geofence_radius_meters <= 5000", name="ck_salons_geofence_radius"),
         CheckConstraint("winback_days >= 1 AND winback_days <= 365", name="ck_salons_winback_days"),
-        CheckConstraint("daily_email_limit >= 1 AND daily_email_limit <= 50000", name="ck_salons_daily_email_limit"),
+        CheckConstraint("daily_email_limit >= 0 AND daily_email_limit <= 50000", name="ck_salons_daily_email_limit"),
+        CheckConstraint("daily_sms_limit >= 0 AND daily_sms_limit <= 50000", name="ck_salons_daily_sms_limit"),
     )
 
 
@@ -487,6 +489,7 @@ class Message(db.Model):
 
     __table_args__ = (
         db.UniqueConstraint("customer_id", "key", name="uq_messages_customer_key"),
+        db.Index("ix_messages_salon_chan_status_sent", "salon_id", "channel", "status", "sent_at"),
         CheckConstraint("kind IN ('birthday','winback','service_reminder','salon_update')", name="ck_messages_kind"),
         CheckConstraint("channel IN ('email','sms')", name="ck_messages_channel"),
         CheckConstraint("priority IN ('transactional','marketing')", name="ck_messages_priority"),
@@ -508,6 +511,23 @@ class EmailQuotaUsage(db.Model):
         CheckConstraint("transactional_sent >= 0", name="ck_email_quota_tx_nonneg"),
         CheckConstraint("marketing_sent >= 0", name="ck_email_quota_mkt_nonneg"),
         CheckConstraint("daily_cap >= 1", name="ck_email_quota_cap_pos"),
+    )
+
+
+class SmsQuotaUsage(db.Model):
+    """Shared daily SMS provider usage across all salons; reserves headroom for OTP SMS codes."""
+
+    __tablename__ = "sms_quota_usage"
+    usage_date = db.Column(db.Date, primary_key=True)
+    transactional_sent = db.Column(db.Integer, nullable=False, default=0)
+    marketing_sent = db.Column(db.Integer, nullable=False, default=0)
+    daily_cap = db.Column(db.Integer, nullable=False, default=200)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("transactional_sent >= 0", name="ck_sms_quota_tx_nonneg"),
+        CheckConstraint("marketing_sent >= 0", name="ck_sms_quota_mkt_nonneg"),
+        CheckConstraint("daily_cap >= 1", name="ck_sms_quota_cap_pos"),
     )
 
 
