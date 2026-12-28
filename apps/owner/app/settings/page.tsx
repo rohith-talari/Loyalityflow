@@ -30,6 +30,8 @@ type SettingsData = {
     winback_emails_enabled: boolean;
     service_reminders_enabled: boolean;
     sms_reminders_enabled: boolean;
+    push_reminders_enabled?: boolean;
+    monthly_push_limit?: number;
     track_staff_services?: boolean;
     winback_days: number;
     email_from_name: string;
@@ -63,6 +65,12 @@ type SettingsData = {
     sent_today?: number;
     global_marketing_remaining?: number;
     otp_reserved_daily?: number;
+  };
+  push_stats?: {
+    provider_configured: boolean;
+    monthly_limit: number;
+    used_this_month: number;
+    opted_in: number;
   };
   staff: { id: string; email: string; full_name: string; role: string; active: boolean }[];
 };
@@ -162,6 +170,7 @@ export default function SettingsPage() {
             winback_emails_enabled: f.get("winback_emails_enabled") === "on",
             service_reminders_enabled: f.get("service_reminders_enabled") === "on",
             sms_reminders_enabled: f.get("sms_reminders_enabled") === "on",
+            push_reminders_enabled: f.get("push_reminders_enabled") === "on",
             track_staff_services: f.get("track_staff_services") === "on",
             winback_days: Number(f.get("winback_days")),
             email_from_name: f.get("email_from_name"),
@@ -504,19 +513,23 @@ export default function SettingsPage() {
             </div>
             <label className="check">
               <input type="checkbox" name="birthday_emails_enabled" defaultChecked={data.salon.birthday_emails_enabled} key={`be-${data.salon.id}`} disabled={!isOwner} />
-              <span>Send birthday emails to opted-in clients</span>
+              <span>Send birthday greetings in Updates inbox &amp; app notifications</span>
             </label>
             <label className="check">
               <input type="checkbox" name="winback_emails_enabled" defaultChecked={data.salon.winback_emails_enabled} key={`we-${data.salon.id}`} disabled={!isOwner} />
-              <span>Send win-back emails after inactivity window</span>
+              <span>Send win-back reminders in Updates inbox &amp; app notifications</span>
             </label>
             <label className="check">
               <input type="checkbox" name="service_reminders_enabled" defaultChecked={data.salon.service_reminders_enabled} key={`sr-rem-${data.salon.id}`} disabled={!isOwner} />
               <span>Send haircut &amp; treatment reminders (per service schedule)</span>
             </label>
             <label className="check">
+              <input type="checkbox" name="push_reminders_enabled" defaultChecked={data.salon.push_reminders_enabled ?? true} key={`pr-${data.salon.id}`} disabled={!isOwner} />
+              <span>Deliver reminders via Web Push to opted-in customers</span>
+            </label>
+            <label className="check">
               <input type="checkbox" name="sms_reminders_enabled" defaultChecked={data.salon.sms_reminders_enabled} key={`sms-rem-${data.salon.id}`} disabled={!isOwner} />
-              <span>Send reminders by SMS to opted-in clients</span>
+              <span>Also send reminders by SMS (optional)</span>
             </label>
             <h3 style={{ marginTop: 18 }}>Optional visit tracking</h3>
             <label className="check">
@@ -529,21 +542,17 @@ export default function SettingsPage() {
               />
               <span>Track staff and services after scans (optional, stamps stay automatic, locked once saved)</span>
             </label>
-            <div className="row between muted small" style={{ margin: "10px 0 6px" }}>
-              <span>Email opt-in: {data.email_stats.opted_in}</span>
-              <span>Opted out: {data.email_stats.opted_out}</span>
-              <span>
-                Email: {data.email_stats.provider || "none"}{" "}
-                {data.email_stats.provider_configured ? "(ready)" : "(not set)"}
-              </span>
-            </div>
-            {data.email_stats.daily_limit !== undefined && (
-              <div className="row between muted small" style={{ margin: "0 0 6px" }}>
+            <p className="muted small" style={{ margin: "10px 0 6px" }}>
+              Email is reserved for one-time sign-in codes only ({data.email_stats.provider || "none"}{" "}
+              {data.email_stats.provider_configured ? "ready" : "not set"}).
+            </p>
+            {data.push_stats && (
+              <div className="row between muted small" style={{ margin: "0 0 6px", flexWrap: "wrap", gap: 6 }}>
                 <span>
-                  Email sent today: {data.email_stats.sent_today ?? 0}/{data.email_stats.daily_limit}
+                  Push opt-in: {data.push_stats.opted_in} · {data.push_stats.provider_configured ? "Push ready" : "Push not set"}
                 </span>
                 <span>
-                  Shared left: {data.email_stats.global_marketing_remaining ?? 0} ({data.email_stats.otp_reserved_daily ?? 0} OTP reserved)
+                  Monthly push limit: {data.push_stats.used_this_month}/{data.push_stats.monthly_limit} accepted by push service
                 </span>
               </div>
             )}

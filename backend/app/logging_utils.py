@@ -25,6 +25,7 @@ REDACTED_KEYS = frozenset({
     "secret_key",
     "smtp_password",
     "private_key",
+    "vapid_private_key",
     "csrf_token",
     "x-csrf-token",
     "redemption_token",

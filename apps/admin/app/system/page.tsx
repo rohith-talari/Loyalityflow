@@ -27,6 +27,7 @@ type HealthRes = {
     brevo_api_key: boolean;
     aws_ses_credentials: boolean;
     razorpay_keys: boolean;
+    vapid_push_keys?: boolean;
   };
   server_time: string;
 };
@@ -134,6 +135,7 @@ export default function HostSystemHealthPage() {
               <span className="pill">Brevo Key: {data.env_keys_present.brevo_api_key ? "SET" : "MISSING"}</span>
               <span className="pill">AWS SES Keys: {data.env_keys_present.aws_ses_credentials ? "SET" : "MISSING"}</span>
               <span className="pill">Razorpay Keys: {data.env_keys_present.razorpay_keys ? "SET" : "MISSING"}</span>
+              <span className="pill">VAPID Push Keys: {data.env_keys_present.vapid_push_keys ? "SET" : "MISSING"}</span>
             </div>
           </section>
 

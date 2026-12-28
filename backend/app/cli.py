@@ -239,3 +239,14 @@ def reset_host_2fa():
         db.session.add(HostAdminAuditLog(id=_uuid.uuid4(), action="host.2fa_reset_cli", metadata_json={}))
         db.session.commit()
     click.echo("Host 2FA cleared and all active host sessions revoked. Re-enroll on next login.")
+
+
+@cli_bp.cli.command("generate-vapid-keys")
+def generate_vapid_keys():
+    """Generate a fresh P-256 VAPID keypair for Web Push (set in Render/env; never commit)."""
+    from .web_push import generate_vapid_keypair
+
+    pub, priv = generate_vapid_keypair()
+    click.echo(f"VAPID_PUBLIC_KEY={pub}")
+    click.echo(f"VAPID_PRIVATE_KEY={priv}")
+    click.echo("VAPID_SUBJECT=mailto:your-email@yourdomain.com")

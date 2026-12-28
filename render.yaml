@@ -48,6 +48,11 @@ services:
       - { key: EMAIL_OTP_RESERVED_DAILY, value: "100" }
       - { key: SMS_DAILY_GLOBAL_LIMIT, value: "200" }
       - { key: SMS_OTP_RESERVED_DAILY, value: "50" }
+      # Web Push (VAPID keys — generate via `flask generate-vapid-keys`; private key stays secret in env)
+      - { key: VAPID_PUBLIC_KEY, sync: false }
+      - { key: VAPID_PRIVATE_KEY, sync: false }
+      - { key: VAPID_SUBJECT, sync: false }
+      - { key: DEFAULT_MONTHLY_PUSH_LIMIT, value: "200" }
       # SMS delivery (set BREVO_SMS_ENABLED=true to reuse BREVO_API_KEY, OR Twilio, OR SMS_WEBHOOK_URL).
       - { key: SMS_PROVIDER, value: "" }
       - { key: DEFAULT_SMS_COUNTRY_CODE, value: "+91" }

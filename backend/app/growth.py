@@ -91,11 +91,22 @@ def _suppress_queued_messages(customer_id, reason: str, now) -> int:
 
 
 def _apply_opt_out(profile: CustomerProfile, *, source: str, reason: str, actor_staff=None, note: str | None = None) -> int:
+    from .models import PushSubscription
+
     now = utcnow()
     profile.marketing_ok = False
     profile.sms_ok = False
+    profile.push_ok = False
     profile.opted_out_at = now
     profile.opt_out_reason = reason[:160]
+    PushSubscription.query.filter_by(
+        salon_id=profile.salon_id,
+        customer_id=profile.customer_id,
+        is_active=True,
+    ).update(
+        {"is_active": False, "deactivated_at": now, "deactivated_reason": reason[:64]},
+        synchronize_session=False,
+    )
     suppressed = _suppress_queued_messages(profile.customer_id, reason, now)
     db.session.add(
         ConsentRecord(
@@ -964,10 +975,22 @@ def customer_card_me():
     )
     from .customer_auth import is_phone_verified_for_customer
     from .google_review import resolve_customer_review_info
-    from .models import SalonService, SalonUpdate
+    from .models import CustomerInboxItem, SalonService, SalonUpdate
     from .sms import sms_provider_status
+    from .web_push import vapid_status
 
     review_info = resolve_customer_review_info(salon, customer_id=customer.id)
+    unread_updates_count = int(
+        db.session.query(func.count(CustomerInboxItem.id))
+        .filter(
+            CustomerInboxItem.salon_id == salon.id,
+            CustomerInboxItem.customer_id == customer.id,
+            CustomerInboxItem.read_at.is_(None),
+        )
+        .scalar()
+        or 0
+    )
+    push_cfg = vapid_status(current_app.config)
 
     public_updates = (
         SalonUpdate.query.filter_by(salon_id=salon.id, is_public=True)
@@ -1058,6 +1081,9 @@ def customer_card_me():
             "referrals_to_next_badge": badge_shelf["referrals_to_next_badge"],
             "marketing_ok": bool(profile.marketing_ok and profile.opted_out_at is None) if profile else False,
             "sms_ok": bool(profile.sms_ok and profile.opted_out_at is None) if profile else False,
+            "push_ok": bool(profile and profile.push_ok and profile.opted_out_at is None),
+            "push_configured": bool(push_cfg["configured"]),
+            "unread_updates_count": unread_updates_count,
             "preferred_service_id": str(profile.preferred_service_id) if (profile and profile.preferred_service_id) else None,
             "services": [
                 {"id": str(s.id), "name": s.name, "reminder_days": s.reminder_days}

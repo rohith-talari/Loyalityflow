@@ -3,6 +3,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, customerFetch, generateIdempotencyKey } from "../../lib/api";
 import { CustomerShell, LoadingPanel } from "../../lib/ui";
+import { PushOptInCard } from "../../components/PushOptInCard";
 
 type ServiceOption = { id: string; name: string; reminder_days: number | null };
 
@@ -113,25 +114,6 @@ export default function ProfilePage() {
       setPhoneCodeSent(false);
       setPhoneCode("");
       setNotice("Phone number verified.");
-      await load();
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function toggleEmail() {
-    if (!profile) return;
-    setBusy(true);
-    setError("");
-    setNotice("");
-    try {
-      const next = !profile.marketing_ok;
-      await customerFetch("/api/customer/preferences", {
-        body: { marketing_ok: next, sms_ok: profile.sms_ok },
-      });
-      setNotice(next ? "Email reminders & updates enabled." : "Opted out of email reminders & updates.");
       await load();
     } catch (err) {
       setError((err as Error).message);
@@ -322,20 +304,19 @@ export default function ProfilePage() {
             )}
           </section>
 
+          <PushOptInCard
+            salonName={profile.salon}
+            mode="settings"
+            onChanged={() => {
+              void load();
+            }}
+          />
+
           <section className="panel">
-            <h3 style={{ marginTop: 0 }}>Reminders &amp; salon updates</h3>
+            <h3 style={{ marginTop: 0 }}>Updates &amp; account</h3>
             <p className="muted small" style={{ marginTop: 0 }}>
-              These preferences apply to <strong>{profile.salon}</strong> only.
+              Email is used for one-time sign-in codes only. Offers and reminders for <strong>{profile.salon}</strong> arrive in your Updates inbox and as app notifications if turned on above.
             </p>
-            <div className="item">
-              <div>
-                <strong>Email reminders &amp; updates</strong>
-                <div className="muted small">{profile.marketing_ok ? "Subscribed" : "Off"}</div>
-              </div>
-              <button type="button" className="button secondary" disabled={busy} onClick={toggleEmail}>
-                {profile.marketing_ok ? "Turn off" : "Turn on"}
-              </button>
-            </div>
             <div className="item">
               <div>
                 <strong>SMS reminders &amp; updates</strong>
@@ -361,7 +342,10 @@ export default function ProfilePage() {
                 Reset card link
               </button>
             </div>
-            <div className="row" style={{ marginTop: 14 }}>
+            <div className="row" style={{ marginTop: 14, flexWrap: "wrap", gap: 8 }}>
+              <Link className="button secondary" href="/updates" style={{ flex: 1 }}>
+                Updates inbox
+              </Link>
               <Link className="button secondary" href="/my-salons" style={{ flex: 1 }}>
                 My Cards
               </Link>

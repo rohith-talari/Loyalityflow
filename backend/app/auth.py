@@ -1857,6 +1857,8 @@ def get_salon_settings(salon_id):
                 "winback_emails_enabled": salon.winback_emails_enabled,
                 "service_reminders_enabled": salon.service_reminders_enabled,
                 "sms_reminders_enabled": salon.sms_reminders_enabled,
+                "push_reminders_enabled": bool(getattr(salon, "push_reminders_enabled", True)),
+                "monthly_push_limit": int(getattr(salon, "monthly_push_limit", 200) if getattr(salon, "monthly_push_limit", None) is not None else 200),
                 "track_staff_services": bool(salon.track_staff_services),
                 "winback_days": salon.winback_days,
                 "email_from_name": salon.email_from_name or "",
@@ -1875,6 +1877,7 @@ def get_salon_settings(salon_id):
                 "is_active": program.is_active,
             },
             "email_stats": {
+                "codes_only": True,
                 "opted_in": opted_in_count,
                 "opted_out": opted_out_count,
                 "smtp_configured": bool(current_app.config.get("SMTP_HOST")),
@@ -1882,9 +1885,19 @@ def get_salon_settings(salon_id):
                 "provider_configured": __import__("app.email_provider", fromlist=["email_provider_status"]).email_provider_status(current_app.config)["configured"],
                 "from_email": __import__("app.email_provider", fromlist=["email_provider_status"]).email_provider_status(current_app.config)["from_email"],
                 "daily_limit": int(salon.daily_email_limit or 100),
-                "sent_today": __import__("app.email_provider", fromlist=["salon_marketing_emails_sent_today"]).salon_marketing_emails_sent_today(salon.id),
-                "global_marketing_remaining": __import__("app.email_provider", fromlist=["get_quota_snapshot"]).get_quota_snapshot(current_app.config)["marketing_remaining"],
-                "otp_reserved_daily": __import__("app.email_provider", fromlist=["get_quota_snapshot"]).get_quota_snapshot(current_app.config)["otp_reserved"],
+                "sent_today": 0,
+                "global_marketing_remaining": 0,
+                "otp_reserved_daily": __import__("app.email_provider", fromlist=["get_quota_snapshot"]).get_quota_snapshot(current_app.config)["daily_cap"],
+            },
+            "push_stats": {
+                "provider_configured": __import__("app.web_push", fromlist=["vapid_status"]).vapid_status(current_app.config)["configured"],
+                "monthly_limit": int(getattr(salon, "monthly_push_limit", 200) if getattr(salon, "monthly_push_limit", None) is not None else 200),
+                "used_this_month": __import__("app.tasks", fromlist=["salon_push_used_month"]).salon_push_used_month(salon.id),
+                "opted_in": CustomerProfile.query.filter(
+                    CustomerProfile.salon_id == salon.id,
+                    CustomerProfile.push_ok.is_(True),
+                    CustomerProfile.opted_out_at.is_(None),
+                ).count(),
             },
             "sms_stats": {
                 "opted_in": CustomerProfile.query.filter(
@@ -1997,6 +2010,11 @@ def update_salon_settings(salon_id):
     if "sms_reminders_enabled" in data:
         salon.sms_reminders_enabled = bool(data["sms_reminders_enabled"])
         changes["sms_reminders_enabled"] = salon.sms_reminders_enabled
+    if "push_reminders_enabled" in data:
+        salon.push_reminders_enabled = bool(data["push_reminders_enabled"])
+        changes["push_reminders_enabled"] = salon.push_reminders_enabled
+    if "monthly_push_limit" in data:
+        return jsonify({"error": "Monthly notification limits are managed by the platform host.", "code": "quota_host_only"}), 403
     if "track_staff_services" in data:
         if type(data["track_staff_services"]) is not bool:
             return fail("track_staff_services must be true or false")

@@ -11,11 +11,13 @@ from app.tasks import send_campaigns
 
 
 def test_birthday_and_winback_campaigns_and_opt_out_suppression(app, client, make_salon, join_customer):
+    from app.models import CustomerInboxItem, PushSubscription
+    from app.web_push import WebPushResult
+
     salon, _ = make_salon(timezone="UTC", winback_days=45)
     now = datetime(2026, 2, 28, 12, 0, tzinfo=timezone.utc)  # non-leap year -> Feb 29 maps to Feb 28!
 
-    # Client A: opted in, birthday Feb 29 (non-leap maps to Feb 28), last visit 46 days ago -> gets birthday + winback
-    a = join_customer(
+    join_customer(
         salon.id,
         name="Asha",
         email="asha@example.com",
@@ -24,6 +26,18 @@ def test_birthday_and_winback_campaigns_and_opt_out_suppression(app, client, mak
         marketing_ok=True,
     )
     a_prof = CustomerProfile.query.filter_by(email="asha@example.com").one()
+    a_prof.push_ok = True
+    db.session.add(
+        PushSubscription(
+            salon_id=salon.id,
+            customer_id=a_prof.customer_id,
+            endpoint="https://fcm.googleapis.com/fcm/send/asha-1",
+            endpoint_hash="1" * 64,
+            p256dh="p1",
+            auth="a1",
+            is_active=True,
+        )
+    )
     qr, _ = ensure_daily_qr(salon, now_utc=now)
     db.session.add(
         Visit(
@@ -37,7 +51,6 @@ def test_birthday_and_winback_campaigns_and_opt_out_suppression(app, client, mak
         )
     )
 
-    # Client B: opted in, will opt out via STOP webhook BEFORE delivery of queued message
     join_customer(
         salon.id,
         name="Bharat",
@@ -46,19 +59,36 @@ def test_birthday_and_winback_campaigns_and_opt_out_suppression(app, client, mak
         birthday="1990-02-28",
         marketing_ok=True,
     )
+    b_prof = CustomerProfile.query.filter_by(email="bharat@example.com").one()
+    b_prof.push_ok = True
+    db.session.add(
+        PushSubscription(
+            salon_id=salon.id,
+            customer_id=b_prof.customer_id,
+            endpoint="https://fcm.googleapis.com/fcm/send/bharat-1",
+            endpoint_hash="2" * 64,
+            p256dh="p2",
+            auth="a2",
+            is_active=True,
+        )
+    )
     db.session.commit()
 
-    # Phase 1: queue messages without SMTP delivery (sender returns False)
-    sent_log = []
-    q_stats = send_campaigns(now_utc=now, sender=lambda **kw: False)
+    # Phase 1: route birthday & winback into Updates Inbox + Web Push queue (ZERO emails!)
+    q_stats = send_campaigns(
+        now_utc=now,
+        push_sender=lambda **kw: WebPushResult(ok=False, error="temporary failure"),
+    )
+    assert Message.query.filter_by(channel="email").count() == 0
+    assert CustomerInboxItem.query.filter_by(salon_id=salon.id).count() == 3
     assert q_stats["queued"] == 3  # Asha birthday + Asha winback + Bharat birthday
-    assert Message.query.filter_by(status="queued").count() == 3
+    assert Message.query.filter_by(channel="push", status="queued").count() == 3
 
     # Phase 2: Invalid webhook signature rejected (401)
     bad_body = json.dumps({"phone": "+919999900002", "body": "STOP"}).encode("utf-8")
     assert client.post("/api/webhooks/opt-out", data=bad_body, content_type="application/json", headers={"X-LoyaltyFlow-Signature": "sha256=bad"}).status_code == 401
 
-    # Valid HMAC-signed STOP webhook opts Bharat out & suppresses his queued message
+    # Valid HMAC-signed STOP webhook opts Bharat out (including push!) & suppresses his queued push
     sig = compute_webhook_signature(app.config["OPT_OUT_WEBHOOK_SECRET"], bad_body)
     ok_hook = client.post(
         "/api/webhooks/opt-out",
@@ -69,38 +99,21 @@ def test_birthday_and_winback_campaigns_and_opt_out_suppression(app, client, mak
     assert ok_hook.status_code == 200
     assert ok_hook.get_json()["suppressed_messages"] == 1
 
-    # Even if a message somehow stayed queued after manual opt_out flag change, send_campaigns MUST suppress before SMTP!
-    b_prof = CustomerProfile.query.filter_by(email="bharat@example.com").one()
-    db.session.add(
-        Message(
-            salon_id=salon.id,
-            customer_id=b_prof.customer_id,
-            kind="winback",
-            key="manual-queued-after-stop",
-            subject="Hi",
-            text="Come back",
-            status="queued",
-        )
+    sent_push = []
+    s_stats = send_campaigns(
+        now_utc=now,
+        push_sender=lambda **kw: (sent_push.append(kw["endpoint"]), WebPushResult(ok=True, status_code=201))[1],
     )
-    db.session.commit()
-
-    def fake_send(**kwargs):
-        sent_log.append(kwargs["to"])
-        return True
-
-    s_stats = send_campaigns(now_utc=now, sender=fake_send)
-    assert s_stats["suppressed"] == 1
-    assert s_stats["sent"] == 2
-    assert "bharat@example.com" not in sent_log
-    assert sent_log.count("asha@example.com") == 2
-    assert AuditLog.query.filter_by(event_type="campaign.suppressed").count() == 1
+    assert s_stats["push_accepted"] == 2
+    assert all("asha-1" in ep for ep in sent_push)
+    assert all("bharat-1" not in ep for ep in sent_push)
 
     # Signed unsubscribe link opts Asha out too
     unsub_tok = generate_unsubscribe_token(app.config["SECRET_KEY"], str(a_prof.customer_id), str(salon.id))
     unsub_res = client.post("/api/unsubscribe", json={"token": unsub_tok})
     assert unsub_res.status_code == 200
     db.session.refresh(a_prof)
-    assert a_prof.marketing_ok is False and a_prof.opted_out_at is not None
+    assert a_prof.marketing_ok is False and a_prof.push_ok is False and a_prof.opted_out_at is not None
     assert ConsentRecord.query.filter_by(customer_id=a_prof.customer_id, action="opt_out").count() == 1
 
 

@@ -131,9 +131,9 @@ export default function HostEmailProviderPage() {
       <p style={{ marginTop: 0 }}>
         <Link href="/" style={{ color: "var(--muted)", fontSize: 13 }}>← Back to salons</Link>
       </p>
-      <h1 style={{ margin: "0 0 6px", fontSize: 26 }}>Email Provider</h1>
+      <h1 style={{ margin: "0 0 6px", fontSize: 26 }}>Email Provider (One-time codes only)</h1>
       <p style={{ margin: "0 0 16px", fontSize: 13, color: "var(--muted)" }}>
-        API keys stay strictly in environment variables (never stored in the database). Send a passing test before switching.
+        Email is strictly reserved for one-time verification &amp; login codes (owner, customer, host). Salon updates and reminders use in-app notifications. API keys stay in environment variables only.
       </p>
 
       {notice && <p role="status" className="card" style={{ marginBottom: 14, fontSize: 13 }}>{notice}</p>}
@@ -153,7 +153,7 @@ export default function HostEmailProviderPage() {
               <span className="pill">SMTP_HOST: {data.env_keys_present.smtp_host ? "SET" : "MISSING"}</span>
             </div>
             <p style={{ margin: "10px 0 0", color: "var(--muted)", fontSize: 12 }}>
-              Email today: {data.global_email_quota.marketing_sent + data.global_email_quota.transactional_sent}/{data.global_email_quota.daily_cap} ({data.global_email_quota.otp_reserved} reserved for login codes) · SMS today: {data.global_sms_quota.marketing_sent + data.global_sms_quota.transactional_sent}/{data.global_sms_quota.daily_cap}
+              One-time codes sent today: <strong>{data.global_email_quota.transactional_sent}/{data.global_email_quota.daily_cap}</strong> · Remaining daily code quota: <strong>{Math.max(0, data.global_email_quota.daily_cap - (data.global_email_quota.transactional_sent + data.global_email_quota.marketing_sent))}</strong> · SMS today: {data.global_sms_quota.marketing_sent + data.global_sms_quota.transactional_sent}/{data.global_sms_quota.daily_cap}
             </p>
           </section>
 

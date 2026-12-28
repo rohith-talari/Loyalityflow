@@ -99,43 +99,37 @@ def test_preview_privacy_per_salon_consent_quota_reserves_otp_and_no_duplicates(
     app.config["BREVO_API_KEY"] = "xkeysib-test"
     app.config["EMAIL_FROM"] = "noreply@loyaltyflow.app"
     app.config["EMAIL_DAILY_GLOBAL_LIMIT"] = 5
-    app.config["EMAIL_OTP_RESERVED_DAILY"] = 3  # Only 2 marketing emails allowed globally!
+    app.config["EMAIL_OTP_RESERVED_DAILY"] = 3
 
     salon_a, _ = make_salon(name="Velvet A")
     salon_a.email = "owner-a@velvet.test"
     salon_a.reply_to_email = "owner-a@velvet.test"
-    salon_a.daily_email_limit = 10
-    salon_b, _ = make_salon(name="Velvet B")
-    salon_b.email = "owner-b@velvet.test"
     db.session.commit()
 
     make_staff("oa@v.test", salon=salon_a)
     oa_h = bearer_headers("oa@v.test")
 
-    # 3 opted-in clients at Salon A + 1 opted-out client
     customer_headers(salon_a.id, name="C1", email="c1@v.test", marketing_ok=True)
     customer_headers(salon_a.id, name="C2", email="c2@v.test", marketing_ok=True)
     customer_headers(salon_a.id, name="C3", email="c3@v.test", marketing_ok=True)
     customer_headers(salon_a.id, name="NoOpt", email="noopt@v.test", marketing_ok=False)
 
-    # Preview returns aggregate count ONLY (never exposes recipient email addresses!)
+    # Preview exposes aggregate inbox/push counts only and enforces codes-only email policy!
     prev = client.post(
         f"/api/salons/{salon_a.id}/updates/preview",
         headers=oa_h,
-        json={"title": "Glow Week", "body": "15% off facials", "send_email": True, "send_sms": False},
+        json={"title": "Glow Week", "body": "15% off facials", "send_email": True, "send_push": True, "send_sms": False},
     )
     assert prev.status_code == 200, prev.get_json()
     pb = prev.get_json()
-    assert pb["email_recipients"] == 3
-    assert pb["from_email"] == "noreply@loyaltyflow.app"
-    assert pb["from_name"] == "Velvet A"
-    assert pb["reply_to"] == "owner-a@velvet.test"
-    assert pb["global_marketing_remaining"] == 2
-    assert pb["otp_reserved_daily"] == 3
+    assert pb["email_codes_only"] is True
+    assert pb["send_email"] is False
+    assert pb["inbox_recipients"] == 4
+    assert pb["push_recipients"] == 0
     raw_prev = json.dumps(pb)
     assert "c1@v.test" not in raw_prev and "c2@v.test" not in raw_prev and "c3@v.test" not in raw_prev
 
-    # Send update via mocked Brevo HTTP endpoint: ONLY 2 of 3 send (3rd deferred to preserve 3 OTP slots!)
+    # Posting update writes to Updates Inbox and NEVER calls Brevo / queues promotional emails!
     sent_payloads = []
 
     def _fake_urlopen(req, timeout=20):
@@ -146,36 +140,26 @@ def test_preview_privacy_per_salon_consent_quota_reserves_otp_and_no_duplicates(
         upd = client.post(
             f"/api/salons/{salon_a.id}/updates",
             headers=oa_h,
-            json={"title": "Glow Week", "body": "15% off facials", "send_email": True, "send_sms": False, "is_public": True},
+            json={"title": "Glow Week", "body": "15% off facials", "send_email": True, "send_push": True, "is_public": True},
         )
     assert upd.status_code == 201, upd.get_json()
     body = upd.get_json()
-    assert len(sent_payloads) == 2
-    assert all(len(p["to"]) == 1 for p in sent_payloads)
-    assert all(p["sender"]["email"] == "noreply@loyaltyflow.app" for p in sent_payloads)
-    assert body["delivery"]["sent"] == 2
-    assert body["delivery"]["deferred"] == 1
-    assert body["update"]["status"] == "partial"
-    assert body["update"]["sent_count"] == 2
-    assert body["update"]["queued_count"] == 1
+    assert body["email_codes_only"] is True
+    assert body["update"]["send_email"] is False
+    assert body["delivery"]["inbox_created"] == 4
+    assert len(sent_payloads) == 0
 
-    # Provider message ID saved on sent rows
-    sent_rows = Message.query.filter_by(salon_id=salon_a.id, status="sent").all()
-    assert len(sent_rows) == 2 and all(r.provider_message_id for r in sent_rows)
+    # Re-dispatching the same update does NOT duplicate inbox items!
+    again = dispatch_salon_update(uuid.UUID(body["update"]["id"]), salon_id=salon_a.id)
+    assert again["inbox_created"] == 0 and again["queued"] == 0
 
-    # Re-dispatching the same update does NOT duplicate sent rows and still respects reserved OTP quota!
-    with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
-        again = dispatch_salon_update(uuid.UUID(body["update"]["id"]), salon_id=salon_a.id)
-    assert again["queued"] == 0 and again["sent"] == 0 and again["deferred"] == 1
-    assert len(sent_payloads) == 2
-
-    # CRITICAL: Transactional OTP login email MUST still succeed using the reserved 3 slots!
+    # Transactional OTP login email MUST still succeed via Brevo and count against daily code quota!
     with patch("urllib.request.urlopen", side_effect=_fake_urlopen):
         assert send_otp_email(to="login@v.test", code="654321", salon_name="Velvet A", purpose="login") is True
-    assert len(sent_payloads) == 3
+    assert len(sent_payloads) == 1
     snap = get_quota_snapshot(app.config)
-    assert snap["marketing_sent"] == 2 and snap["transactional_sent"] == 1
-    assert snap["marketing_remaining"] == 0 and snap["transactional_remaining"] == 2
+    assert snap["marketing_sent"] == 0 and snap["transactional_sent"] == 1
+    assert snap["transactional_remaining"] == 4
 
 
 def test_per_salon_daily_limit_and_per_salon_unsubscribe_isolation(
@@ -183,50 +167,37 @@ def test_per_salon_daily_limit_and_per_salon_unsubscribe_isolation(
 ):
     from app.security import generate_unsubscribe_token
 
-    app.config["EMAIL_PROVIDER"] = "brevo"
-    app.config["BREVO_API_KEY"] = "xkeysib-test"
-    app.config["EMAIL_FROM"] = "noreply@loyaltyflow.app"
-    app.config["EMAIL_DAILY_GLOBAL_LIMIT"] = 100
-    app.config["EMAIL_OTP_RESERVED_DAILY"] = 20
-
     salon_a, _ = make_salon(name="Cap A")
-    salon_a.daily_email_limit = 1
     salon_b, _ = make_salon(name="Cap B")
-    salon_b.daily_email_limit = 10
-    db.session.commit()
-
     make_staff("oa@cap.test", salon=salon_a)
     make_staff("ob@cap.test", salon=salon_b)
     oa_h = bearer_headers("oa@cap.test")
     ob_h = bearer_headers("ob@cap.test")
 
     _, a1 = customer_headers(salon_a.id, name="Alice", email="alice@shared.test", marketing_ok=True)
-    customer_headers(salon_a.id, name="A2", email="a2@cap.test", marketing_ok=True)
     customer_headers(salon_b.id, name="Alice", email="alice@shared.test", marketing_ok=True)
 
-    # Salon A has daily_email_limit=1 -> sends only 1 of 2, defers the other!
-    sent = []
-    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=20: (sent.append(json.loads(req.data.decode())), _FakeHttpResp(201, {"messageId": f"m-{len(sent)}"}))[1]):
-        r_a = client.post(
-            f"/api/salons/{salon_a.id}/updates",
-            headers=oa_h,
-            json={"title": "Offer A", "body": "Only at A", "send_email": True, "send_sms": False},
-        )
-    assert r_a.status_code == 201
-    assert r_a.get_json()["delivery"]["sent"] == 1
-    assert r_a.get_json()["delivery"]["deferred"] == 1
-
-    # Alice unsubscribes from Salon A ONLY -> Salon B still emails Alice!
+    # Alice unsubscribes from Salon A ONLY -> Salon A profile opted_out, Salon B stays active!
     tok_a = generate_unsubscribe_token(app.config["SECRET_KEY"], a1["id"], str(salon_a.id))
     assert client.post("/api/unsubscribe", json={"token": tok_a}).status_code == 200
 
-    sent.clear()
-    with patch("urllib.request.urlopen", side_effect=lambda req, timeout=20: (sent.append(json.loads(req.data.decode())), _FakeHttpResp(201, {"messageId": f"b-{len(sent)}"}))[1]):
+    with patch("app.tasks.send_web_push") as mock_push:
+        r_a = client.post(
+            f"/api/salons/{salon_a.id}/updates",
+            headers=oa_h,
+            json={"title": "Offer A", "body": "Only at A", "send_email": True, "send_push": True},
+        )
         r_b = client.post(
             f"/api/salons/{salon_b.id}/updates",
             headers=ob_h,
-            json={"title": "Offer B", "body": "Still OK at B", "send_email": True, "send_sms": False},
+            json={"title": "Offer B", "body": "Only at B", "send_email": True, "send_push": True},
         )
-    assert r_b.status_code == 201 and r_b.get_json()["delivery"]["sent"] == 1
-    assert sent[0]["to"] == [{"email": "alice@shared.test"}]
+    assert r_a.status_code == 201 and r_b.status_code == 201
+    assert Message.query.filter_by(channel="email").count() == 0
+    assert mock_push.call_count == 0
+    from app.models import CustomerProfile
+    prof_a = CustomerProfile.query.filter_by(salon_id=salon_a.id, email="alice@shared.test").one()
+    prof_b = CustomerProfile.query.filter_by(salon_id=salon_b.id, email="alice@shared.test").one()
+    assert prof_a.opted_out_at is not None
+    assert prof_b.opted_out_at is None
 

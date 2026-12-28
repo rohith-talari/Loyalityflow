@@ -149,14 +149,14 @@ def test_two_salons_isolated_email_and_sms_quotas_and_otp_headroom(
         sender=lambda **kw: sent_emails.append(kw["to"]) or True,
         sms_sender=lambda **kw: sent_sms.append(kw["to"]) or True,
     )
-    # Salon A capped at 1 email + 1 SMS (a2 deferred); Salon B still sends its own 1 email + 1 SMS!
-    assert "a1@t.local" in sent_emails
-    assert "a2@t.local" not in sent_emails
-    assert "b1@t.local" in sent_emails
+    # Promotional email rows are strictly suppressed (codes-only policy);
+    # Salon A SMS capped at 1 (a2 deferred) while Salon B still sends its own 1 SMS!
+    assert sent_emails == []
     assert "+919876543211" in sent_sms
     assert "+919876543212" not in sent_sms
     assert "+919876543213" in sent_sms
-    assert res["deferred"] == 2
+    assert res["deferred"] == 1
+    assert res["suppressed"] == 3
 
     # Global SMS marketing cap = 4 - 1 = 3. 2 already sent, 1 marketing left, OTP headroom preserved.
     ok_mkt1, _ = reserve_sms_quota("marketing", app.config, now_utc=ref_now)

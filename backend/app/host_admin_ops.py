@@ -760,7 +760,11 @@ def host_get_email_settings():
                 "aws_secret_access_key": bool(cfg.get("AWS_SECRET_ACCESS_KEY")),
                 "smtp_host": bool(cfg.get("SMTP_HOST")),
             },
-            "global_email_quota": get_quota_snapshot(cfg),
+            "global_email_quota": {
+                **get_quota_snapshot(cfg),
+                "codes_only": True,
+            },
+            "codes_only_email": True,
             "global_sms_quota": get_sms_quota_snapshot(cfg),
         }
     )
@@ -937,6 +941,11 @@ def host_system_health():
                 ),
                 "razorpay_keys": bool(
                     current_app.config.get("RAZORPAY_KEY_ID") and current_app.config.get("RAZORPAY_KEY_SECRET")
+                ),
+                "vapid_push_keys": bool(
+                    current_app.config.get("VAPID_PUBLIC_KEY")
+                    and current_app.config.get("VAPID_PRIVATE_KEY")
+                    and current_app.config.get("VAPID_SUBJECT")
                 ),
             },
             "server_time": now.isoformat(),

@@ -15,6 +15,7 @@ import {
 } from "../../lib/api";
 import { AddToHomeScreen, CustomerShell, Stamps, formatLocalDateTime } from "../../lib/ui";
 import { ReviewPrompt, ReviewStatus } from "../../components/ReviewPrompt";
+import { PushOptInCard } from "../../components/PushOptInCard";
 
 type ScanResult = {
   already_stamped: boolean;
@@ -676,6 +677,8 @@ export default function ScanPage() {
                 onDismiss={() => setReviewDismissed(true)}
               />
             )}
+
+          <PushOptInCard salonName={result.salon_name} mode="prompt" />
 
           <AddToHomeScreen eligible={showFirstStampOffer} />
         </>

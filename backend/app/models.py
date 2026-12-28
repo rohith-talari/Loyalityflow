@@ -35,6 +35,8 @@ class Salon(db.Model):
     winback_emails_enabled = db.Column(db.Boolean, nullable=False, default=True)
     service_reminders_enabled = db.Column(db.Boolean, nullable=False, default=True)
     sms_reminders_enabled = db.Column(db.Boolean, nullable=False, default=False)
+    push_reminders_enabled = db.Column(db.Boolean, nullable=False, default=True)
+    monthly_push_limit = db.Column(db.Integer, nullable=False, default=200)
     track_staff_services = db.Column(db.Boolean, nullable=False, default=False)
     winback_days = db.Column(db.Integer, nullable=False, default=45)
     email_from_name = db.Column(db.String(120), nullable=True)
@@ -50,6 +52,7 @@ class Salon(db.Model):
         CheckConstraint("winback_days >= 1 AND winback_days <= 365", name="ck_salons_winback_days"),
         CheckConstraint("daily_email_limit >= 0 AND daily_email_limit <= 50000", name="ck_salons_daily_email_limit"),
         CheckConstraint("daily_sms_limit >= 0 AND daily_sms_limit <= 50000", name="ck_salons_daily_sms_limit"),
+        CheckConstraint("monthly_push_limit >= 0 AND monthly_push_limit <= 50000", name="ck_salons_monthly_push_limit"),
     )
 
 
@@ -188,6 +191,7 @@ class CustomerProfile(db.Model):
     birthday = db.Column(db.Date, nullable=True)
     marketing_ok = db.Column(db.Boolean, nullable=False, default=False)
     sms_ok = db.Column(db.Boolean, nullable=False, default=False)
+    push_ok = db.Column(db.Boolean, nullable=False, default=False)
     preferred_service_id = db.Column(GUID(), db.ForeignKey("salon_services.id", ondelete="SET NULL"), nullable=True)
     opted_out_at = db.Column(UTCDateTime(), nullable=True)
     opt_out_reason = db.Column(db.String(160), nullable=True)
@@ -298,7 +302,7 @@ class ConsentRecord(db.Model):
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
 
     __table_args__ = (
-        CheckConstraint("channel IN ('email','sms','terms')", name="ck_consent_channel"),
+        CheckConstraint("channel IN ('email','sms','terms','push')", name="ck_consent_channel"),
         CheckConstraint("action IN ('opt_in','opt_out','accepted')", name="ck_consent_action"),
     )
 
@@ -475,6 +479,7 @@ class Message(db.Model):
     channel = db.Column(db.String(8), nullable=False, default="email")
     priority = db.Column(db.String(16), nullable=False, default="marketing")
     update_id = db.Column(GUID(), db.ForeignKey("salon_updates.id", ondelete="SET NULL"), nullable=True, index=True)
+    subscription_id = db.Column(GUID(), db.ForeignKey("push_subscriptions.id", ondelete="SET NULL"), nullable=True)
     provider_message_id = db.Column(db.String(128), nullable=True)
     key = db.Column(db.String(96), nullable=False)
     subject = db.Column(db.String(200), nullable=False, default="A note from your salon")
@@ -492,7 +497,7 @@ class Message(db.Model):
         db.UniqueConstraint("customer_id", "key", name="uq_messages_customer_key"),
         db.Index("ix_messages_salon_chan_status_sent", "salon_id", "channel", "status", "sent_at"),
         CheckConstraint("kind IN ('birthday','winback','service_reminder','salon_update')", name="ck_messages_kind"),
-        CheckConstraint("channel IN ('email','sms')", name="ck_messages_channel"),
+        CheckConstraint("channel IN ('email','sms','push')", name="ck_messages_channel"),
         CheckConstraint("priority IN ('transactional','marketing')", name="ck_messages_priority"),
         CheckConstraint("status IN ('queued','sending','sent','suppressed','failed')", name="ck_messages_status"),
     )
@@ -688,29 +693,108 @@ class SalonMenuPhoto(db.Model):
 
 
 class SalonUpdate(db.Model):
-    """Salon announcements shown on the customer site and optionally sent via email & SMS."""
+    """Salon announcements shown in the customer Updates Inbox and optionally pushed via Web Push / SMS."""
 
     __tablename__ = "salon_updates"
     id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
     salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    kind = db.Column(db.String(24), nullable=False, default="salon_update")
     title = db.Column(db.String(120), nullable=False)
     body = db.Column(db.Text, nullable=False)
-    send_email = db.Column(db.Boolean, nullable=False, default=True)
+    send_email = db.Column(db.Boolean, nullable=False, default=False)
     send_sms = db.Column(db.Boolean, nullable=False, default=False)
+    send_push = db.Column(db.Boolean, nullable=False, default=False)
     is_public = db.Column(db.Boolean, nullable=False, default=True)
     status = db.Column(db.String(16), nullable=False, default="published")
     queued_count = db.Column(db.Integer, nullable=False, default=0)
     sent_count = db.Column(db.Integer, nullable=False, default=0)
     failed_count = db.Column(db.Integer, nullable=False, default=0)
     suppressed_count = db.Column(db.Integer, nullable=False, default=0)
+    push_target_count = db.Column(db.Integer, nullable=False, default=0)
+    push_queued_count = db.Column(db.Integer, nullable=False, default=0)
+    push_accepted_count = db.Column(db.Integer, nullable=False, default=0)
+    push_failed_count = db.Column(db.Integer, nullable=False, default=0)
+    push_unsubscribed_count = db.Column(db.Integer, nullable=False, default=0)
     created_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
 
     __table_args__ = (
         CheckConstraint(
+            "kind IN ('salon_update','birthday','winback','service_reminder')",
+            name="ck_salon_updates_kind",
+        ),
+        CheckConstraint(
             "status IN ('draft','published','queued','sending','sent','partial')",
             name="ck_salon_updates_status",
         ),
+    )
+
+
+class PushSubscription(db.Model):
+    """Browser Web Push subscription scoped strictly to one salon + customer (dead 404/410 rows deactivated)."""
+
+    __tablename__ = "push_subscriptions"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    endpoint = db.Column(db.Text, nullable=False)
+    endpoint_hash = db.Column(db.String(64), nullable=False)
+    p256dh = db.Column(db.String(255), nullable=False)
+    auth = db.Column(db.String(128), nullable=False)
+    user_agent = db.Column(db.String(255), nullable=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    failure_count = db.Column(db.Integer, nullable=False, default=0)
+    last_error = db.Column(db.String(255), nullable=True)
+    last_accepted_at = db.Column(UTCDateTime(), nullable=True)
+    deactivated_at = db.Column(UTCDateTime(), nullable=True)
+    deactivated_reason = db.Column(db.String(64), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        db.UniqueConstraint("salon_id", "customer_id", "endpoint_hash", name="uq_push_sub_salon_cust_ep"),
+        db.Index("ix_push_sub_salon_cust_active", "salon_id", "customer_id", "is_active"),
+    )
+
+
+class CustomerInboxItem(db.Model):
+    """Per-customer Updates Inbox item so customers without Web Push can still read updates and reminders."""
+
+    __tablename__ = "customer_inbox_items"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    customer_id = db.Column(GUID(), db.ForeignKey("customers.id", ondelete="CASCADE"), nullable=False, index=True)
+    update_id = db.Column(GUID(), db.ForeignKey("salon_updates.id", ondelete="SET NULL"), nullable=True, index=True)
+    kind = db.Column(db.String(24), nullable=False, default="salon_update")
+    key = db.Column(db.String(96), nullable=False)
+    title = db.Column(db.String(120), nullable=False)
+    body = db.Column(db.Text, nullable=False)
+    read_at = db.Column(UTCDateTime(), nullable=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
+
+    __table_args__ = (
+        db.UniqueConstraint("customer_id", "key", name="uq_inbox_customer_key"),
+        db.Index("ix_inbox_salon_cust_created", "salon_id", "customer_id", "created_at"),
+        CheckConstraint(
+            "kind IN ('salon_update','birthday','winback','service_reminder')",
+            name="ck_inbox_kind",
+        ),
+    )
+
+
+class SalonPushUsage(db.Model):
+    """Monthly Web Push send counter per salon (tracks pushes accepted by the push service vs failed)."""
+
+    __tablename__ = "salon_push_usage"
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), primary_key=True)
+    usage_month = db.Column(db.String(7), primary_key=True)  # YYYY-MM
+    accepted_count = db.Column(db.Integer, nullable=False, default=0)
+    failed_count = db.Column(db.Integer, nullable=False, default=0)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("accepted_count >= 0", name="ck_push_usage_accepted_nonneg"),
+        CheckConstraint("failed_count >= 0", name="ck_push_usage_failed_nonneg"),
     )
 
 

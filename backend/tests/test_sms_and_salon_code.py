@@ -192,29 +192,27 @@ def test_salon_updates_share_to_email_and_sms_with_salon_code_and_reply_to(
         json={"title": "Festive Offer", "body": "20% off all cuts", "send_email": True, "send_sms": True},
     ).get_json()
     assert prev["salon_code"] == expected_code
-    assert prev["email_recipients"] == 1
+    assert prev["email_codes_only"] is True
+    assert prev["send_email"] is False
     assert prev["sms_recipients"] == 1
     assert "sms_provider" in prev
-    assert expected_code in prev["body_preview"]
     assert prev["sms_preview"] and "Royal Cuts" in prev["sms_preview"]
     assert expected_code in prev["sms_preview"]
     assert "STOP" in prev["sms_preview"]
 
-    # Post update with unconfigured SMS -> marks SMS failed immediately with clear last_error.
-    with patch("app.tasks.deliver_email", return_value=EmailSendResult(ok=True, provider="brevo", provider_message_id="e1")):
-        sent = c.post(
-            f"/api/salons/{salon.id}/updates",
-            headers=h,
-            json={"title": "Festive Offer", "body": "20% off all cuts", "send_email": True, "send_sms": True},
-        )
+    # Post update with unconfigured SMS -> marks SMS failed immediately, NEVER sends email!
+    sent = c.post(
+        f"/api/salons/{salon.id}/updates",
+        headers=h,
+        json={"title": "Festive Offer", "body": "20% off all cuts", "send_email": True, "send_sms": True},
+    )
     assert sent.status_code == 201, sent.get_json()
     body = sent.get_json()
-    assert body["delivery"]["sent"] == 1
+    assert body["email_codes_only"] is True
+    assert body["delivery"]["inbox_created"] == 1
     assert body["delivery"]["failed"] == 1
     with app.app_context():
         sms_msg = Message.query.filter_by(salon_id=salon.id, channel="sms").one()
-        email_msg = Message.query.filter_by(salon_id=salon.id, channel="email").one()
+        assert Message.query.filter_by(salon_id=salon.id, channel="email").count() == 0
         assert sms_msg.status == "failed"
         assert "not connected" in (sms_msg.last_error or "").lower() or "aren't connected" in (sms_msg.last_error or "").lower()
-        assert email_msg.subject == "Royal Cuts: Festive Offer"
-        assert expected_code in email_msg.text

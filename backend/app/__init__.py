@@ -84,6 +84,8 @@ def create_app(config_override: dict | None = None, *, redis_client=None) -> Fla
     app.register_blueprint(host_ops)
     from .menu import menu
     app.register_blueprint(menu)
+    from .push_routes import push_bp
+    app.register_blueprint(push_bp)
     from .tracking import tracking
     app.register_blueprint(tracking)
     app.register_blueprint(cli_bp)

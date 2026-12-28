@@ -154,6 +154,12 @@ class Config:
     SMS_DAILY_GLOBAL_LIMIT = _int("SMS_DAILY_GLOBAL_LIMIT", 200)
     SMS_OTP_RESERVED_DAILY = _int("SMS_OTP_RESERVED_DAILY", 50)
 
+    # Web Push (VAPID keys kept strictly in environment variables — never stored in DB)
+    VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+    VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+    VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "").strip()
+    DEFAULT_MONTHLY_PUSH_LIMIT = _int("DEFAULT_MONTHLY_PUSH_LIMIT", 200)
+
     # Amazon SES v2 HTTPS API (keys strictly from env vars — never stored in DB)
     AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
     AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()

@@ -198,30 +198,54 @@ def test_ses_sigv4_provider_switching_and_queue_no_duplicate_send(app, client, m
     assert sw.status_code == 200
     assert resolve_provider_name(app.config) == "ses"
 
-    # 3. Queued message survives switch and sends exactly once across two flush calls
+    # 3. Queued SMS message survives switch and sends exactly once across two flush calls;
+    #    legacy queued promotional email is strictly suppressed (Brevo = one-time codes only).
     salon, _ = make_salon(name="Queue Salon")
-    cust = join_customer(salon.id, name="Q1", email="q1@example.com", marketing_ok=True)
+    cust = join_customer(salon.id, name="Q1", email="q1@example.com", phone="+919876543210", marketing_ok=True, sms_ok=True)
     prof = db.session.get(CustomerProfile, uuid.UUID(cust["customer_id"]))
     prof.marketing_ok = True
-    msg = Message(
+    prof.sms_ok = True
+    prof.phone = "+919876543210"
+    msg_email = Message(
         salon_id=salon.id,
         customer_id=uuid.UUID(cust["customer_id"]),
         kind="salon_update",
         channel="email",
+        priority="marketing",
+        key="switch-q-email-suppressed",
+        subject="Update",
+        text="Legacy promo email",
+        status="queued",
+    )
+    msg_sms = Message(
+        salon_id=salon.id,
+        customer_id=uuid.UUID(cust["customer_id"]),
+        kind="salon_update",
+        channel="sms",
         priority="marketing",
         key="switch-q-1",
         subject="Update",
         text="Queued before switch",
         status="queued",
     )
-    db.session.add(msg)
+    db.session.add_all([msg_email, msg_sms])
     db.session.commit()
 
-    sent = []
+    sent_email = []
+    sent_sms = []
     now = utcnow()
-    _flush_queued_messages(ref_now=now, sender=lambda **kw: sent.append(kw["to"]) or True)
-    _flush_queued_messages(ref_now=now, sender=lambda **kw: sent.append(kw["to"]) or True)
-    assert sent == ["q1@example.com"]
+    _flush_queued_messages(
+        ref_now=now,
+        sender=lambda **kw: sent_email.append(kw["to"]) or True,
+        sms_sender=lambda **kw: sent_sms.append(kw["to"]) or True,
+    )
+    _flush_queued_messages(
+        ref_now=now,
+        sender=lambda **kw: sent_email.append(kw["to"]) or True,
+        sms_sender=lambda **kw: sent_sms.append(kw["to"]) or True,
+    )
+    assert sent_email == []
+    assert sent_sms == ["+919876543210"]
 
 
 def test_encrypted_backup_and_restore_roundtrip_and_zero_hardcoded_urls():

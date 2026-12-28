@@ -42,9 +42,11 @@ type MenuPhoto = {
 
 type UpdateItem = {
   id: string;
+  kind?: string;
   title: string;
   body: string;
   send_email: boolean;
+  send_push?: boolean;
   send_sms: boolean;
   is_public: boolean;
   status?: string;
@@ -52,32 +54,35 @@ type UpdateItem = {
   sent_count?: number;
   failed_count?: number;
   suppressed_count?: number;
+  push_target_count?: number;
+  push_queued_count?: number;
+  push_accepted_count?: number;
+  push_failed_count?: number;
+  push_unsubscribed_count?: number;
   created_at: string | null;
 };
 
 type UpdatePreview = {
   salon_code?: string;
-  from_name: string;
-  from_email: string;
-  reply_to: string | null;
-  subject: string;
-  body_preview: string;
+  email_codes_only?: boolean;
+  send_push?: boolean;
+  inbox_recipients: number;
+  push_recipients: number;
+  push_active_devices: number;
+  push_unsubscribed_customers: number;
+  push_monthly_limit: number;
+  push_used_this_month: number;
+  push_remaining_this_month: number;
+  push_provider: { configured: boolean; public_key: string | null };
+  notification_preview: { title: string; body: string };
   sms_preview?: string | null;
-  email_recipients: number;
   sms_recipients: number;
-  salon_daily_limit: number;
-  salon_sent_today: number;
-  salon_remaining_today: number;
-  global_marketing_remaining: number;
-  otp_reserved_daily: number;
   salon_sms_daily_limit?: number;
   salon_sms_sent_today?: number;
   salon_sms_remaining_today?: number;
   global_sms_marketing_remaining?: number;
   sms_otp_reserved_daily?: number;
-  email_provider: { provider: string; configured: boolean };
   sms_provider?: { provider: string; configured: boolean };
-  salon_email_verified: boolean;
 };
 
 type Tab = "services" | "import" | "updates";
@@ -100,7 +105,7 @@ export default function ServicesPage() {
   // Updates & reminders state
   const [updateTitle, setUpdateTitle] = useState("");
   const [updateBody, setUpdateBody] = useState("");
-  const [sendEmail, setSendEmail] = useState(true);
+  const [sendPush, setSendPush] = useState(true);
   const [sendSms, setSendSms] = useState(false);
   const [isPublicUpdate, setIsPublicUpdate] = useState(true);
   const [preview, setPreview] = useState<UpdatePreview | null>(null);
@@ -272,7 +277,7 @@ export default function ServicesPage() {
           body: {
             title: updateTitle,
             body: updateBody,
-            send_email: sendEmail,
+            send_push: sendPush,
             send_sms: sendSms,
           },
         }
@@ -288,7 +293,7 @@ export default function ServicesPage() {
   async function postUpdate(e: FormEvent) {
     e.preventDefault();
     if (!salonId) return;
-    if ((sendEmail || sendSms) && !preview) {
+    if ((sendPush || sendSms) && !preview) {
       await previewUpdate();
       return;
     }
@@ -296,13 +301,25 @@ export default function ServicesPage() {
     setNote(null);
     try {
       const res = await ownerFetch<{
-        delivery: { queued: number; sent: number; sms_sent: number; suppressed: number; failed: number; deferred?: number };
+        delivery: {
+          queued: number;
+          inbox_created?: number;
+          sent: number;
+          push_accepted?: number;
+          push_failed?: number;
+          push_unsubscribed?: number;
+          sms_sent: number;
+          suppressed: number;
+          failed: number;
+          deferred?: number;
+        };
+        push_provider?: { configured: boolean };
         sms_provider?: { provider: string; configured: boolean };
       }>(`/api/salons/${encodeURIComponent(salonId)}/updates`, {
         body: {
           title: updateTitle,
           body: updateBody,
-          send_email: sendEmail,
+          send_push: sendPush,
           send_sms: sendSms,
           is_public: isPublicUpdate,
         },
@@ -310,14 +327,18 @@ export default function ServicesPage() {
       setUpdateTitle("");
       setUpdateBody("");
       setPreview(null);
-      const deferredMsg = res.delivery.deferred ? `, ${res.delivery.deferred} queued for quota` : "";
+      const deferredMsg = res.delivery.deferred ? `, ${res.delivery.deferred} queued for monthly limit` : "";
+      const pushWarn =
+        sendPush && res.push_provider && !res.push_provider.configured
+          ? " (Live push alerts aren't active yet, so customers will see this in their Updates inbox.)"
+          : "";
       const smsWarn =
         sendSms && res.sms_provider && !res.sms_provider.configured
-          ? " (SMS is not set up yet, so only emails were sent.)"
+          ? " (SMS is not set up yet.)"
           : "";
       setNote({
-        kind: res.delivery.failed > 0 && res.delivery.sent === 0 ? "error" : "ok",
-        text: `Update posted! Sent ${res.delivery.sent} (${res.delivery.sms_sent} SMS), failed ${res.delivery.failed}${deferredMsg}.${smsWarn}`,
+        kind: (res.delivery.push_failed ?? 0) > 0 && (res.delivery.push_accepted ?? 0) === 0 ? "error" : "ok",
+        text: `Update posted to ${res.delivery.inbox_created ?? 0} inbox(es). Accepted by push service: ${res.delivery.push_accepted ?? 0}, failed: ${res.delivery.push_failed ?? 0}, unsubscribed: ${res.delivery.push_unsubscribed ?? 0}${deferredMsg}.${pushWarn}${smsWarn}`,
       });
       await load();
     } catch (err) {
@@ -332,13 +353,20 @@ export default function ServicesPage() {
     setBusyUpdate(true);
     setNote(null);
     try {
-      const res = await ownerFetch<{ queued: number; sent: number; sms_sent: number; suppressed: number; failed: number }>(
-        `/api/salons/${encodeURIComponent(salonId)}/reminders/run`,
-        { body: {} }
-      );
+      const res = await ownerFetch<{
+        queued: number;
+        inbox_created?: number;
+        sent: number;
+        push_accepted?: number;
+        push_failed?: number;
+        push_unsubscribed?: number;
+        sms_sent: number;
+        suppressed: number;
+        failed: number;
+      }>(`/api/salons/${encodeURIComponent(salonId)}/reminders/run`, { body: {} });
       setNote({
         kind: "ok",
-        text: `Reminders checked: ${res.queued} queued, ${res.sent} sent (${res.sms_sent} SMS), ${res.suppressed} suppressed.`,
+        text: `Reminders checked: ${res.inbox_created ?? 0} inbox item(s) added, ${res.push_accepted ?? 0} accepted by push service, ${res.push_failed ?? 0} failed, ${res.push_unsubscribed ?? 0} unsubscribed (${res.sms_sent} SMS).`,
       });
     } catch (err) {
       setNote({ kind: "error", text: (err as Error).message });
@@ -704,7 +732,7 @@ export default function ServicesPage() {
           <form className="panel" onSubmit={postUpdate}>
             <h2 style={{ marginTop: 0 }}>Post a salon update</h2>
             <p className="muted small" style={{ marginTop: 0 }}>
-              Share offers, holiday hours, or new treatments. Only opted-in customers receive email or SMS.
+              Share offers, holiday hours, or new treatments in every member&apos;s Updates inbox. App notifications go only to your salon&apos;s opted-in customers. Email is reserved for one-time sign-in codes only.
             </p>
             <label htmlFor="u-title">
               Headline
@@ -734,23 +762,23 @@ export default function ServicesPage() {
                 }}
                 maxLength={2000}
                 required
-                placeholder="Book this Saturday or Sunday and collect double attention + your stamp."
+                placeholder="Drop in this Saturday or Sunday and collect your stamp."
               />
             </label>
             <label className="check">
               <input type="checkbox" checked={isPublicUpdate} onChange={(e) => setIsPublicUpdate(e.target.checked)} />
-              <span>Show on customer card &amp; menu page</span>
+              <span>Show on customer card, menu &amp; Updates inbox</span>
             </label>
             <label className="check">
               <input
                 type="checkbox"
-                checked={sendEmail}
+                checked={sendPush}
                 onChange={(e) => {
-                  setSendEmail(e.target.checked);
+                  setSendPush(e.target.checked);
                   setPreview(null);
                 }}
               />
-              <span>Email opted-in clients (separate marketing consent)</span>
+              <span>Send app notification to opted-in customers (Web Push)</span>
             </label>
             <label className="check">
               <input
@@ -761,61 +789,40 @@ export default function ServicesPage() {
                   setPreview(null);
                 }}
               />
-              <span>Send SMS to opted-in clients</span>
+              <span>Also send SMS to opted-in clients (optional)</span>
             </label>
 
             {preview && (
               <div className="panel" style={{ borderColor: "var(--accent-amber)", margin: "12px 0" }}>
                 <p className="eyebrow" style={{ marginBottom: 4 }}>
-                  Update Preview{preview.salon_code ? ` · ${preview.salon_code}` : ""}
+                  Notification Preview{preview.salon_code ? ` · ${preview.salon_code}` : ""}
                 </p>
                 <p className="small" style={{ margin: "2px 0" }}>
-                  <strong>From:</strong> {preview.from_name} &lt;{preview.from_email}&gt;
+                  <strong>Title:</strong> {preview.notification_preview.title}
                 </p>
-                <p className="small" style={{ margin: "2px 0" }}>
-                  <strong>Reply-To:</strong> {preview.reply_to || "—"}
+                <p className="small muted" style={{ margin: "2px 0 8px", whiteSpace: "pre-wrap" }}>
+                  {preview.notification_preview.body}
                 </p>
-                <p className="muted small" style={{ margin: "0 0 6px" }}>
-                  Customers see your salon name as sender; replies go directly to your salon email (so Gmail/Outlook never block it as spam).
+                <p className="muted small" style={{ margin: "0 0 4px" }}>
+                  Inbox recipients: <strong>{preview.inbox_recipients}</strong> · Push-opted-in: <strong>{preview.push_recipients}</strong> ({preview.push_active_devices} device(s)) · Unsubscribed / not enabled: <strong>{preview.push_unsubscribed_customers}</strong>
                 </p>
-                <p className="small" style={{ margin: "2px 0 8px" }}>
-                  <strong>Subject:</strong> {preview.subject}
+                <p className="muted small" style={{ margin: 0 }}>
+                  Monthly notification limit: <strong>{preview.push_remaining_this_month}/{preview.push_monthly_limit}</strong> left ({preview.push_used_this_month} accepted by push service this month).
                 </p>
-                <pre className="small" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", margin: "0 0 10px", opacity: 0.9 }}>
-                  {preview.body_preview}
-                </pre>
+                {!preview.push_provider.configured && sendPush && (
+                  <p className="small" style={{ color: "var(--accent-amber)", margin: "8px 0 0" }}>
+                    Live push alerts aren&apos;t configured on the server yet — this will still appear in customers&apos; Updates inbox.
+                  </p>
+                )}
                 {sendSms && preview.sms_preview && (
-                  <div style={{ borderTop: "1px solid var(--border, #2a241f)", paddingTop: 8, marginBottom: 10 }}>
+                  <div style={{ borderTop: "1px solid var(--border, #2a241f)", paddingTop: 8, marginTop: 8 }}>
                     <p className="small" style={{ margin: "0 0 4px" }}>
-                      <strong>SMS preview</strong>
+                      <strong>SMS preview ({preview.sms_recipients} recipients)</strong>
                     </p>
                     <pre className="small" style={{ whiteSpace: "pre-wrap", fontFamily: "inherit", margin: 0, opacity: 0.9 }}>
                       {preview.sms_preview}
                     </pre>
                   </div>
-                )}
-                <p className="muted small" style={{ margin: "0 0 4px" }}>
-                  Recipients: <strong>{preview.email_recipients}</strong> email · <strong>{preview.sms_recipients}</strong> SMS (no addresses exposed)
-                </p>
-                <p className="muted small" style={{ margin: 0 }}>
-                  Email daily left: {preview.salon_remaining_today}/{preview.salon_daily_limit} · Shared email left:{" "}
-                  {preview.global_marketing_remaining} ({preview.otp_reserved_daily} reserved for login codes)
-                </p>
-                {preview.salon_sms_daily_limit !== undefined && (
-                  <p className="muted small" style={{ margin: "4px 0 0" }}>
-                    SMS daily left: {preview.salon_sms_remaining_today ?? 0}/{preview.salon_sms_daily_limit} · Shared SMS left:{" "}
-                    {preview.global_sms_marketing_remaining ?? 0} ({preview.sms_otp_reserved_daily ?? 0} OTP reserved)
-                  </p>
-                )}
-                {sendSms && preview.sms_provider && !preview.sms_provider.configured && (
-                  <p className="small" style={{ color: "var(--danger-text)", margin: "8px 0 0" }}>
-                    SMS is not set up yet. Contact support to enable text messages.
-                  </p>
-                )}
-                {!preview.salon_email_verified && (
-                  <p className="small" style={{ color: "var(--accent-amber)", margin: "8px 0 0" }}>
-                    Note: your salon email is not verified yet.
-                  </p>
                 )}
               </div>
             )}
@@ -823,18 +830,18 @@ export default function ServicesPage() {
             <button className="button lg" disabled={busyUpdate || !salonId} style={{ marginTop: 8 }}>
               {busyUpdate
                 ? "Working…"
-                : sendEmail || sendSms
+                : sendPush || sendSms
                   ? preview
                     ? "Confirm & send update"
                     : "Preview update"
-                  : "Publish web update"}
+                  : "Publish to Updates inbox"}
             </button>
           </form>
 
           <section className="panel">
             <h2 style={{ marginTop: 0 }}>Haircut &amp; treatment reminders</h2>
             <p className="muted small" style={{ marginTop: 0 }}>
-              Reminders run automatically every hour based on each service&apos;s reminder schedule. You can also send due reminders right now.
+              Reminders go to each customer&apos;s Updates inbox and as app notifications if they opted in. No emails are sent for reminders.
             </p>
             <button type="button" className="button secondary lg" disabled={busyUpdate || !salonId} onClick={() => void sendDueReminders()}>
               Send due reminders now
@@ -844,6 +851,9 @@ export default function ServicesPage() {
           {updates.length > 0 && (
             <section className="panel">
               <h3 style={{ marginTop: 0 }}>Recent updates</h3>
+              <p className="muted small" style={{ marginTop: 0 }}>
+                Accepted by push service means handed off to the device&apos;s notification service — it does not confirm the message was read.
+              </p>
               {updates.map((u) => (
                 <div className="item" key={u.id} style={{ display: "block" }}>
                   <div className="row between">
@@ -855,10 +865,10 @@ export default function ServicesPage() {
                   <p className="muted small" style={{ margin: "4px 0" }}>
                     {u.body}
                   </p>
-                  <div className="row between muted" style={{ fontSize: 12 }}>
+                  <div className="row between muted" style={{ fontSize: 12, flexWrap: "wrap", gap: 6 }}>
                     <span>
-                      Sent {u.sent_count ?? 0} · Queued {u.queued_count ?? 0} · Failed {u.failed_count ?? 0}
-                      {(u.suppressed_count ?? 0) > 0 ? ` · Opt-out ${u.suppressed_count}` : ""}
+                      Accepted by push service: {u.push_accepted_count ?? 0} · Failed: {u.push_failed_count ?? 0} · Unsubscribed: {u.push_unsubscribed_count ?? 0}
+                      {(u.push_queued_count ?? 0) > 0 ? ` · Queued: ${u.push_queued_count}` : ""}
                     </span>
                     <span>{formatLocalDateTime(u.created_at)}</span>
                   </div>

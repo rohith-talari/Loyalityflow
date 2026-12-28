@@ -35,6 +35,8 @@ type CardData = {
   stamps_to_next_badge: number;
   badge_progress_pct: number;
   next_eligible_at: string | null;
+  unread_updates_count?: number;
+  push_ok?: boolean;
   public_updates?: { id: string; title: string; body: string; created_at: string }[];
 };
 
@@ -224,24 +226,35 @@ export default function CardPage() {
             </div>
           </section>
 
-          {card.public_updates && card.public_updates.length > 0 && (
-            <section className="panel" aria-label="Salon updates">
-              <div className="row between" style={{ marginBottom: 4 }}>
-                <h2 style={{ margin: 0, fontSize: 24 }}>Salon updates</h2>
-                <Link href={`/menu?salon=${encodeURIComponent(card.salon_id)}`} className="small">
-                  Menu →
-                </Link>
-              </div>
-              {card.public_updates.slice(0, 2).map((u) => (
+          <section className="panel" aria-label="Salon updates">
+            <div className="row between" style={{ marginBottom: 4 }}>
+              <h2 style={{ margin: 0, fontSize: 24 }}>
+                Salon updates
+                {(card.unread_updates_count ?? 0) > 0 && (
+                  <span className="pill ok" style={{ marginLeft: 8 }}>
+                    {card.unread_updates_count} new
+                  </span>
+                )}
+              </h2>
+              <Link href="/updates" className="small" style={{ minHeight: 44, display: "inline-flex", alignItems: "center" }}>
+                Inbox →
+              </Link>
+            </div>
+            {card.public_updates && card.public_updates.length > 0 ? (
+              card.public_updates.slice(0, 2).map((u) => (
                 <div className="item" key={u.id} style={{ display: "block" }}>
                   <strong>{u.title}</strong>
                   <p className="muted small" style={{ margin: "4px 0 0" }}>
                     {u.body}
                   </p>
                 </div>
-              ))}
-            </section>
-          )}
+              ))
+            ) : (
+              <p className="muted small" style={{ margin: "4px 0 0" }}>
+                Read offers and visit reminders anytime in your <Link href="/updates">Updates inbox</Link>.
+              </p>
+            )}
+          </section>
 
           {card.google_review_direct && card.google_review_url && (
             <ReviewPrompt

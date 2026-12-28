@@ -1,11 +1,14 @@
-"""Celery background tasks: timezone QR rotation, expiry sweeps, campaigns, service reminders & SMS/email updates."""
+"""Celery background tasks: timezone QR rotation, expiry sweeps, in-app inbox & Web Push updates/reminders.
+
+EMAIL POLICY: Brevo / email provider is strictly for ONE-TIME verification & login codes (`send_otp_email`).
+Salon updates, birthday greetings, win-back nudges, and service reminders are delivered via the
+Customer Updates Inbox + Web Push notifications (with optional SMS when configured).
+"""
 import calendar
 import re
-import smtplib
 import threading
 import urllib.error
 from datetime import datetime, timedelta, timezone
-from email.message import EmailMessage
 from celery import shared_task
 from flask import current_app
 from sqlalchemy import func
@@ -18,17 +21,19 @@ from .email_provider import (
     get_email_provider,
     release_email_quota,
     reserve_email_quota,
-    salon_marketing_emails_sent_today,
 )
 from .extensions import db
 from .models import (
     Customer,
+    CustomerInboxItem,
     CustomerProfile,
     DailyQr,
     IdempotencyKey,
     Message,
+    PushSubscription,
     Reward,
     Salon,
+    SalonPushUsage,
     SalonService,
     SalonUpdate,
     Staff,
@@ -36,7 +41,7 @@ from .models import (
     utcnow,
 )
 from .qr_service import ensure_daily_qr, salon_today
-from .security import format_salon_code, generate_unsubscribe_token
+from .security import format_salon_code
 from .sms import (
     deliver_sms,
     get_last_sms_error,
@@ -44,6 +49,7 @@ from .sms import (
     reserve_sms_quota,
     salon_marketing_sms_sent_today,
 )
+from .web_push import WebPushResult, send_web_push
 
 
 def _salon_contact_email(salon: Salon, update: SalonUpdate | None = None) -> str | None:
@@ -67,21 +73,42 @@ def deliver_email(
     reply_to: str | None = None,
     unsubscribe_url: str | None = None,
 ) -> EmailSendResult:
-    """Send a single marketing/reminder email via the configured provider (verified app EMAIL_FROM + salon Reply-To)."""
-    cfg = current_app.config
-    provider = get_email_provider(cfg)
-    sender = email_sender_address(cfg) or "no-reply@loyaltyflow.local"
-    return provider.send(
-        EmailPayload(
-            to=to,
-            subject=subject,
-            text=text,
-            from_email=sender,
-            from_name=from_name or str(cfg.get("EMAIL_FROM_NAME") or "LoyaltyFlow"),
-            reply_to=reply_to,
-            unsubscribe_url=unsubscribe_url,
-        )
+    """Non-code email delivery is disabled. Use Updates Inbox + Web Push for salon updates and reminders."""
+    return EmailSendResult(
+        ok=False,
+        provider="disabled",
+        error="Email is reserved for one-time sign-in codes only. Use in-app notifications instead.",
     )
+
+
+def _usage_month(ref_now: datetime) -> str:
+    return ref_now.strftime("%Y-%m")
+
+
+def salon_push_used_month(salon_id, *, now_utc: datetime | None = None) -> int:
+    ref = now_utc or utcnow()
+    if ref.tzinfo is None:
+        ref = ref.replace(tzinfo=timezone.utc)
+    row = db.session.get(SalonPushUsage, (salon_id, _usage_month(ref)))
+    return int(row.accepted_count) if row else 0
+
+
+def _bump_salon_push_usage(salon_id, *, accepted: int = 0, failed: int = 0, now_utc: datetime) -> None:
+    month_key = _usage_month(now_utc)
+    row = db.session.get(SalonPushUsage, (salon_id, month_key))
+    if not row:
+        row = SalonPushUsage(
+            salon_id=salon_id,
+            usage_month=month_key,
+            accepted_count=max(0, accepted),
+            failed_count=max(0, failed),
+            updated_at=now_utc,
+        )
+        db.session.add(row)
+    else:
+        row.accepted_count = int(row.accepted_count or 0) + max(0, accepted)
+        row.failed_count = int(row.failed_count or 0) + max(0, failed)
+        row.updated_at = now_utc
 
 
 _otp_error_local = threading.local()
@@ -111,7 +138,7 @@ def send_otp_email(
     reply_to: str | None = None,
     salon_code: str | None = None,
 ) -> bool:
-    """Send a transactional one-time code email (uses reserved OTP headroom in the shared provider quota)."""
+    """Send a transactional one-time code email (the ONLY email type sent by Brevo/SES/SMTP)."""
     _otp_error_local.last = (None, None)
     cfg = current_app.config
     provider = get_email_provider(cfg)
@@ -121,7 +148,7 @@ def send_otp_email(
 
     allowed, reason = reserve_email_quota("transactional", cfg)
     if not allowed:
-        _otp_error_local.last = ("quota_exhausted", "Daily email limit reached. Please try again later.")
+        _otp_error_local.last = ("quota_exhausted", "Daily code email limit reached. Please try again later.")
         current_app.logger.error(
             "otp_email_quota_exhausted",
             extra={"fields": {"purpose": purpose, "reason": reason}},
@@ -242,6 +269,34 @@ def cleanup_idempotency_keys() -> dict:
     return {"deleted": deleted}
 
 
+def _queue_inbox_item_if_new(
+    *,
+    salon_id,
+    customer_id,
+    kind: str,
+    key: str,
+    title: str,
+    body: str,
+    now: datetime,
+    update_id=None,
+) -> bool:
+    if CustomerInboxItem.query.filter_by(customer_id=customer_id, key=key).first():
+        return False
+    db.session.add(
+        CustomerInboxItem(
+            salon_id=salon_id,
+            customer_id=customer_id,
+            update_id=update_id,
+            kind=kind,
+            key=key[:96],
+            title=title[:120],
+            body=body,
+            created_at=now,
+        )
+    )
+    return True
+
+
 def _queue_message_if_new(
     *,
     salon_id,
@@ -254,8 +309,9 @@ def _queue_message_if_new(
     now: datetime,
     priority: str = "marketing",
     update_id=None,
+    subscription_id=None,
 ) -> bool:
-    if Message.query.filter_by(customer_id=customer_id, key=key).first():
+    if Message.query.filter_by(customer_id=customer_id, key=key[:96]).first():
         return False
     db.session.add(
         Message(
@@ -265,8 +321,9 @@ def _queue_message_if_new(
             channel=channel,
             priority=priority,
             update_id=update_id,
-            key=key,
-            subject=subject,
+            subscription_id=subscription_id,
+            key=key[:96],
+            subject=subject[:200],
             text=text,
             status="queued",
             created_at=now,
@@ -282,21 +339,38 @@ def _recalc_update_counts(update_ids: set) -> None:
         upd = db.session.get(SalonUpdate, uid)
         if not upd:
             continue
-        counts = dict(
-            db.session.query(Message.status, func.count(Message.id))
+        rows = (
+            db.session.query(Message.channel, Message.status, func.count(Message.id))
             .filter(Message.update_id == uid)
-            .group_by(Message.status)
+            .group_by(Message.channel, Message.status)
             .all()
         )
-        q_cnt = int(counts.get("queued", 0))
-        s_cnt = int(counts.get("sent", 0))
-        f_cnt = int(counts.get("failed", 0))
-        sup_cnt = int(counts.get("suppressed", 0))
+        by_chan: dict[tuple[str, str], int] = {(c, s): int(n) for c, s, n in rows}
+        q_push = by_chan.get(("push", "queued"), 0) + by_chan.get(("push", "sending"), 0)
+        s_push = by_chan.get(("push", "sent"), 0)
+        f_push = by_chan.get(("push", "failed"), 0)
+        sup_push = by_chan.get(("push", "suppressed"), 0)
+
+        q_sms = by_chan.get(("sms", "queued"), 0) + by_chan.get(("sms", "sending"), 0)
+        s_sms = by_chan.get(("sms", "sent"), 0)
+        f_sms = by_chan.get(("sms", "failed"), 0)
+        sup_sms = by_chan.get(("sms", "suppressed"), 0)
+
+        upd.push_queued_count = q_push
+        upd.push_accepted_count = s_push
+        upd.push_failed_count = f_push
+        upd.push_unsubscribed_count = sup_push
+
+        q_cnt = q_push + q_sms
+        s_cnt = s_push + s_sms
+        f_cnt = f_push + f_sms
+        sup_cnt = sup_push + sup_sms
         upd.queued_count = q_cnt
         upd.sent_count = s_cnt
         upd.failed_count = f_cnt
         upd.suppressed_count = sup_cnt
-        if not upd.send_email and not upd.send_sms:
+
+        if not upd.send_push and not upd.send_sms:
             upd.status = "published"
         elif q_cnt > 0 and s_cnt == 0 and f_cnt == 0:
             upd.status = "queued"
@@ -308,18 +382,31 @@ def _recalc_update_counts(update_ids: set) -> None:
         db.session.commit()
 
 
-def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, only_salon_id=None) -> dict:
-    """Re-verify consent, per-salon daily cap, and shared OTP-reserving email quota right before sending."""
-    mail_fn = sender or deliver_email
+def _flush_queued_messages(
+    *,
+    ref_now: datetime,
+    sender=None,
+    sms_sender=None,
+    push_sender=None,
+    only_salon_id=None,
+) -> dict:
+    """Flush queued push and SMS messages with atomic leases, consent checks, quotas, and dead-sub cleanup.
+
+    Any legacy queued email row is strictly suppressed (`email_codes_only`) so Brevo never sends marketing emails.
+    """
     sms_fn = sms_sender or deliver_sms
+    push_fn = push_sender or send_web_push
     sent_count = 0
+    push_accepted_count = 0
+    push_failed_count = 0
+    push_unsubscribed_count = 0
     sms_sent_count = 0
     suppressed_count = 0
     failed_count = 0
     deferred_count = 0
     touched_updates: set = set()
-    salon_sent_cache: dict = {}
     salon_sms_sent_cache: dict = {}
+    salon_push_month_cache: dict = {}
 
     stale_cutoff = ref_now - timedelta(minutes=15)
     q = (
@@ -336,9 +423,7 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
         q = q.filter(Message.salon_id == only_salon_id)
 
     pending = q.all()
-    api_base = current_app.config.get("PUBLIC_API_BASE_URL") or current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or ""
     for message, profile, salon in pending:
-        # Atomically claim row before calling provider so concurrent workers or provider switches never double-send.
         claimed = db.session.query(Message).filter(
             Message.id == message.id,
             Message.sent_at.is_(None),
@@ -352,158 +437,181 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
         if message.update_id:
             touched_updates.add(message.update_id)
         channel = message.channel or "email"
-        email_allowed = bool(profile.marketing_ok and profile.opted_out_at is None)
-        sms_allowed = bool(profile.sms_ok and profile.opted_out_at is None and profile.phone)
 
-        if (channel == "email" and not email_allowed) or (channel == "sms" and not sms_allowed):
+        # Strictly block all non-code emails (Brevo sends verification/login codes ONLY).
+        if channel == "email":
             message.status = "suppressed"
             message.suppressed_at = ref_now
-            message.suppression_reason = profile.opt_out_reason or ("missing_phone" if channel == "sms" and not profile.phone else "opted_out")
-            record_audit(
-                "campaign.suppressed",
-                salon_id=salon.id,
-                actor_type="system",
-                entity_type="message",
-                entity_id=message.id,
-                metadata={"customer_id": str(profile.customer_id), "channel": channel, "reason": message.suppression_reason},
-            )
+            message.claimed_at = None
+            message.suppression_reason = "email_codes_only"
             suppressed_count += 1
             db.session.commit()
             continue
 
-        if channel == "email":
-            # 1. Per-salon daily limit (leaves remaining messages queued for next window)
-            if salon.id not in salon_sent_cache:
-                salon_sent_cache[salon.id] = salon_marketing_emails_sent_today(salon.id, now_utc=ref_now)
-            if salon_sent_cache[salon.id] >= int(salon.daily_email_limit if salon.daily_email_limit is not None else 100):
-                message.status = "queued"
+        if channel == "push":
+            if not profile.push_ok or profile.opted_out_at is not None:
+                message.status = "suppressed"
+                message.suppressed_at = ref_now
                 message.claimed_at = None
+                message.suppression_reason = "customer_push_opt_out"
+                push_unsubscribed_count += 1
+                suppressed_count += 1
                 db.session.commit()
-                deferred_count += 1
                 continue
 
-            # 2. Shared provider quota (strictly stops before OTP-reserved headroom)
-            quota_ok, quota_reason = reserve_email_quota(message.priority or "marketing", current_app.config, now_utc=ref_now)
-            if not quota_ok:
-                message.status = "queued"
+            sub = db.session.get(PushSubscription, message.subscription_id) if message.subscription_id else None
+            if not sub or not sub.is_active or sub.salon_id != salon.id or sub.customer_id != profile.customer_id:
+                message.status = "suppressed"
+                message.suppressed_at = ref_now
                 message.claimed_at = None
+                message.suppression_reason = "subscription_inactive"
+                push_unsubscribed_count += 1
+                suppressed_count += 1
                 db.session.commit()
-                deferred_count += 1
-                current_app.logger.info(
-                    "marketing_email_deferred_for_quota",
-                    extra={"fields": {"salon_id": str(salon.id), "reason": quota_reason}},
-                )
-                continue
-        elif channel == "sms":
-            # 1. Per-salon daily SMS limit (leaves remaining messages queued for next window)
-            if salon.id not in salon_sms_sent_cache:
-                salon_sms_sent_cache[salon.id] = salon_marketing_sms_sent_today(salon.id, now_utc=ref_now)
-            if salon_sms_sent_cache[salon.id] >= int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50):
-                message.status = "queued"
-                message.claimed_at = None
-                db.session.commit()
-                deferred_count += 1
                 continue
 
-            # 2. Shared global SMS quota (reserves OTP headroom)
-            sms_quota_ok, sms_quota_reason = reserve_sms_quota(
-                message.priority or "marketing", current_app.config, now_utc=ref_now
+            if salon.id not in salon_push_month_cache:
+                salon_push_month_cache[salon.id] = salon_push_used_month(salon.id, now_utc=ref_now)
+            monthly_limit = int(
+                salon.monthly_push_limit
+                if salon.monthly_push_limit is not None
+                else current_app.config.get("DEFAULT_MONTHLY_PUSH_LIMIT", 200)
             )
-            if not sms_quota_ok:
+            if salon_push_month_cache[salon.id] >= monthly_limit:
                 message.status = "queued"
                 message.claimed_at = None
                 db.session.commit()
                 deferred_count += 1
-                current_app.logger.info(
-                    "marketing_sms_deferred_for_quota",
-                    extra={"fields": {"salon_id": str(salon.id), "reason": sms_quota_reason}},
-                )
                 continue
+
+            message.attempts += 1
+            payload = {
+                "title": message.subject,
+                "body": message.text,
+                "url": "/updates",
+                "salon_id": str(salon.id),
+                "tag": f"lf-{salon.id}-{message.kind}",
+            }
+            try:
+                raw_res = push_fn(
+                    endpoint=sub.endpoint,
+                    p256dh=sub.p256dh,
+                    auth=sub.auth,
+                    payload=payload,
+                    cfg=current_app.config,
+                )
+            except (OSError, urllib.error.URLError) as exc:
+                raw_res = WebPushResult(ok=False, error=str(exc)[:255])
+
+            if raw_res.ok:
+                message.status = "sent"
+                message.sent_at = ref_now
+                message.claimed_at = None
+                sub.last_accepted_at = ref_now
+                sub.failure_count = 0
+                sub.last_error = None
+                _bump_salon_push_usage(salon.id, accepted=1, now_utc=ref_now)
+                salon_push_month_cache[salon.id] = salon_push_month_cache.get(salon.id, 0) + 1
+                push_accepted_count += 1
+                sent_count += 1
+            elif raw_res.gone:
+                # HTTP 404/410: remove/deactivate dead subscription immediately.
+                sub.is_active = False
+                sub.deactivated_at = ref_now
+                sub.deactivated_reason = f"http_{raw_res.status_code or 'gone'}"
+                sub.last_error = (raw_res.error or "Subscription expired")[:255]
+                message.status = "suppressed"
+                message.suppressed_at = ref_now
+                message.claimed_at = None
+                message.suppression_reason = sub.deactivated_reason
+                remaining_active = (
+                    PushSubscription.query.filter_by(
+                        salon_id=salon.id, customer_id=profile.customer_id, is_active=True
+                    ).count()
+                )
+                if remaining_active == 0:
+                    profile.push_ok = False
+                push_unsubscribed_count += 1
+                suppressed_count += 1
+            else:
+                sub.failure_count = int(sub.failure_count or 0) + 1
+                sub.last_error = (raw_res.error or "Push service rejected request")[:255]
+                message.last_error = sub.last_error
+                message.claimed_at = None
+                _bump_salon_push_usage(salon.id, failed=1, now_utc=ref_now)
+                if "not configured" in (raw_res.error or "").lower() or message.attempts >= 5:
+                    message.status = "failed"
+                else:
+                    message.status = "queued"
+                push_failed_count += 1
+                failed_count += 1
+            db.session.commit()
+            continue
+
+        # SMS channel (kept optional when explicitly enabled & configured)
+        sms_allowed = bool(profile.sms_ok and profile.opted_out_at is None and profile.phone)
+        if not sms_allowed:
+            message.status = "suppressed"
+            message.suppressed_at = ref_now
+            message.claimed_at = None
+            message.suppression_reason = profile.opt_out_reason or ("missing_phone" if not profile.phone else "opted_out")
+            suppressed_count += 1
+            db.session.commit()
+            continue
+
+        if salon.id not in salon_sms_sent_cache:
+            salon_sms_sent_cache[salon.id] = salon_marketing_sms_sent_today(salon.id, now_utc=ref_now)
+        if salon_sms_sent_cache[salon.id] >= int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50):
+            message.status = "queued"
+            message.claimed_at = None
+            db.session.commit()
+            deferred_count += 1
+            continue
+
+        sms_quota_ok, _ = reserve_sms_quota(message.priority or "marketing", current_app.config, now_utc=ref_now)
+        if not sms_quota_ok:
+            message.status = "queued"
+            message.claimed_at = None
+            db.session.commit()
+            deferred_count += 1
+            continue
 
         message.attempts += 1
         try:
-            if channel == "sms":
-                s_code = format_salon_code(salon.id)
-                try:
-                    delivered = sms_fn(to=profile.phone, text=message.text, salon_name=salon.name, salon_code=s_code)
-                except TypeError:
-                    delivered = sms_fn(to=profile.phone, text=message.text, salon_name=salon.name)
-                if delivered:
-                    message.status = "sent"
-                    message.sent_at = ref_now
-                    message.claimed_at = None
-                    sms_sent_count += 1
-                    sent_count += 1
-                    salon_sms_sent_cache[salon.id] = salon_sms_sent_cache.get(salon.id, 0) + 1
-                else:
-                    release_sms_quota(message.priority or "marketing", now_utc=ref_now)
-                    sms_code, sms_err = get_last_sms_error()
-                    message.last_error = (sms_err or "SMS provider rejected message")[:255]
-                    message.claimed_at = None
-                    if sms_code == "sms_unconfigured" or message.attempts >= 5:
-                        message.status = "failed"
-                    else:
-                        message.status = "queued"
-                    failed_count += 1
+            s_code = format_salon_code(salon.id)
+            try:
+                delivered = sms_fn(to=profile.phone, text=message.text, salon_name=salon.name, salon_code=s_code)
+            except TypeError:
+                delivered = sms_fn(to=profile.phone, text=message.text, salon_name=salon.name)
+            if delivered:
+                message.status = "sent"
+                message.sent_at = ref_now
+                message.claimed_at = None
+                sms_sent_count += 1
+                sent_count += 1
+                salon_sms_sent_cache[salon.id] = salon_sms_sent_cache.get(salon.id, 0) + 1
             else:
-                unsub_token = generate_unsubscribe_token(
-                    current_app.config["SECRET_KEY"], str(profile.customer_id), str(salon.id)
-                )
-                unsub_url = f"{api_base}/api/unsubscribe?token={unsub_token}" if api_base else None
-                upd_obj = db.session.get(SalonUpdate, message.update_id) if message.update_id else None
-                raw_res = mail_fn(
-                    to=profile.email,
-                    subject=message.subject,
-                    text=message.text,
-                    from_name=salon.email_from_name or salon.name,
-                    reply_to=_salon_contact_email(salon, upd_obj),
-                    unsubscribe_url=unsub_url,
-                )
-                if isinstance(raw_res, EmailSendResult):
-                    delivered = raw_res.ok
-                    if raw_res.provider_message_id:
-                        message.provider_message_id = raw_res.provider_message_id
-                    if not raw_res.ok:
-                        message.last_error = (raw_res.error or "Email provider rejected message")[:255]
-                else:
-                    delivered = bool(raw_res)
-
-                if delivered:
-                    message.status = "sent"
-                    message.sent_at = ref_now
-                    message.claimed_at = None
-                    sent_count += 1
-                    salon_sent_cache[salon.id] = salon_sent_cache.get(salon.id, 0) + 1
-                else:
-                    release_email_quota(message.priority or "marketing", now_utc=ref_now)
-                    message.claimed_at = None
-                    if message.attempts >= 5:
-                        message.status = "failed"
-                    else:
-                        message.status = "queued"
-                    failed_count += 1
-            db.session.commit()
-        except (OSError, smtplib.SMTPException, urllib.error.URLError) as exc:
-            if channel == "email":
-                release_email_quota(message.priority or "marketing", now_utc=ref_now)
-            elif channel == "sms":
                 release_sms_quota(message.priority or "marketing", now_utc=ref_now)
+                sms_code, sms_err = get_last_sms_error()
+                message.last_error = (sms_err or "SMS provider rejected message")[:255]
+                message.claimed_at = None
+                message.status = "failed" if (sms_code == "sms_unconfigured" or message.attempts >= 5) else "queued"
+                failed_count += 1
+            db.session.commit()
+        except (OSError, urllib.error.URLError) as exc:
+            release_sms_quota(message.priority or "marketing", now_utc=ref_now)
             message.last_error = str(exc)[:255]
             message.claimed_at = None
-            if message.attempts >= 5:
-                message.status = "failed"
-            else:
-                message.status = "queued"
+            message.status = "failed" if message.attempts >= 5 else "queued"
             failed_count += 1
             db.session.commit()
-            current_app.logger.exception(
-                "campaign_delivery_failed",
-                extra={"fields": {"message_id": str(message.id), "channel": channel}},
-            )
 
     _recalc_update_counts(touched_updates)
     return {
         "sent": sent_count,
+        "push_accepted": push_accepted_count,
+        "push_failed": push_failed_count,
+        "push_unsubscribed": push_unsubscribed_count,
         "sms_sent": sms_sent_count,
         "suppressed": suppressed_count,
         "failed": failed_count,
@@ -511,67 +619,112 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
     }
 
 
-def dispatch_salon_update(update_id, *, salon_id=None, now_utc: datetime | None = None, sender=None, sms_sender=None) -> dict:
-    """Queue and attempt delivery of a SalonUpdate via email and/or SMS to opted-in clients."""
+def dispatch_salon_update(
+    update_id,
+    *,
+    salon_id=None,
+    now_utc: datetime | None = None,
+    sender=None,
+    sms_sender=None,
+    push_sender=None,
+) -> dict:
+    """Publish a SalonUpdate to every member's Updates Inbox and push/SMS opted-in clients (NEVER email)."""
     from contextlib import nullcontext
 
     ctx = tenant_context(salon_id) if salon_id is not None else nullcontext()
     with ctx:
-        return _dispatch_salon_update_scoped(update_id, now_utc=now_utc, sender=sender, sms_sender=sms_sender)
+        return _dispatch_salon_update_scoped(
+            update_id,
+            now_utc=now_utc,
+            sender=sender,
+            sms_sender=sms_sender,
+            push_sender=push_sender,
+        )
 
 
-def _dispatch_salon_update_scoped(update_id, *, now_utc: datetime | None = None, sender=None, sms_sender=None) -> dict:
+def _dispatch_salon_update_scoped(
+    update_id,
+    *,
+    now_utc: datetime | None = None,
+    sender=None,
+    sms_sender=None,
+    push_sender=None,
+) -> dict:
     ref_now = now_utc or utcnow()
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
     update = db.session.get(SalonUpdate, update_id)
     if not update:
-        return {"queued": 0, "sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0}
+        return {"queued": 0, "sent": 0, "push_accepted": 0, "push_failed": 0, "push_unsubscribed": 0, "sms_sent": 0, "suppressed": 0, "failed": 0}
     salon = db.session.get(Salon, update.salon_id)
     if not salon or not salon.is_active:
-        return {"queued": 0, "sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0}
+        return {"queued": 0, "sent": 0, "push_accepted": 0, "push_failed": 0, "push_unsubscribed": 0, "sms_sent": 0, "suppressed": 0, "failed": 0}
     from .subscriptions import is_salon_entitled_for_updates
 
     if not is_salon_entitled_for_updates(salon.id, now=ref_now)[0]:
-        return {"queued": 0, "sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0, "paused": True}
+        return {"queued": 0, "sent": 0, "push_accepted": 0, "push_failed": 0, "push_unsubscribed": 0, "sms_sent": 0, "suppressed": 0, "failed": 0, "paused": True}
 
-    queued = 0
     rows = (
         db.session.query(CustomerProfile, Customer)
         .join(Customer, Customer.id == CustomerProfile.customer_id)
         .filter(
             CustomerProfile.salon_id == salon.id,
-            CustomerProfile.opted_out_at.is_(None),
             Customer.is_active.is_(True),
         )
         .all()
     )
-    cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
-    menu_hint = f"\n\nView services & prices: {cust_base}/menu?salon={salon.id}" if cust_base else ""
-    salon_code = format_salon_code(salon.id)
-    contact_email = _salon_contact_email(salon, update)
-    salon_footer = f"\n\nSalon: {salon.name} (Code: {salon_code})" + (f" · Contact: {contact_email}" if contact_email else "")
+
+    queued = 0
+    inbox_created = 0
+    push_targets = 0
+    subs_by_cust: dict = {}
+    if update.send_push:
+        for sub in PushSubscription.query.filter_by(salon_id=salon.id, is_active=True).all():
+            subs_by_cust.setdefault(sub.customer_id, []).append(sub)
 
     for profile, customer in rows:
-        if update.send_email and profile.marketing_ok:
-            if _queue_message_if_new(
+        # Always write into Updates Inbox so customers without push can still read it!
+        if update.is_public or (update.send_push and profile.push_ok) or (update.send_sms and profile.sms_ok):
+            if _queue_inbox_item_if_new(
                 salon_id=salon.id,
                 customer_id=customer.id,
-                kind="salon_update",
-                channel="email",
-                priority="marketing",
                 update_id=update.id,
-                key=f"upd-{update.id}-email",
-                subject=f"{salon.name}: {update.title}",
-                text=f"Hi {customer.display_name},\n\n{update.body}{menu_hint}{salon_footer}",
+                kind=update.kind or "salon_update",
+                key=f"upd-{update.id}",
+                title=update.title,
+                body=update.body,
                 now=ref_now,
             ):
-                queued += 1
+                inbox_created += 1
+
+        if profile.opted_out_at is not None:
+            continue
+
+        if update.send_push and profile.push_ok:
+            cust_subs = subs_by_cust.get(customer.id, [])
+            if cust_subs:
+                push_targets += 1
+            for sub in cust_subs:
+                if _queue_message_if_new(
+                    salon_id=salon.id,
+                    customer_id=customer.id,
+                    kind=update.kind or "salon_update",
+                    channel="push",
+                    priority="marketing",
+                    update_id=update.id,
+                    subscription_id=sub.id,
+                    key=f"upd-{update.id}-p-{str(sub.id)[:16]}",
+                    subject=f"{salon.name}: {update.title}",
+                    text=update.body[:300],
+                    now=ref_now,
+                ):
+                    queued += 1
+
         if update.send_sms and profile.sms_ok and profile.phone:
             if _queue_message_if_new(
                 salon_id=salon.id,
                 customer_id=customer.id,
-                kind="salon_update",
+                kind=update.kind or "salon_update",
                 channel="sms",
                 priority="marketing",
                 update_id=update.id,
@@ -581,20 +734,47 @@ def _dispatch_salon_update_scoped(update_id, *, now_utc: datetime | None = None,
                 now=ref_now,
             ):
                 queued += 1
+
+    update.push_target_count = push_targets
     db.session.commit()
-    flushed = _flush_queued_messages(ref_now=ref_now, sender=sender, sms_sender=sms_sender, only_salon_id=salon.id)
+    flushed = _flush_queued_messages(
+        ref_now=ref_now,
+        sms_sender=sms_sender,
+        push_sender=push_sender,
+        only_salon_id=salon.id,
+    )
     _recalc_update_counts({update.id})
-    return {"queued": queued, **flushed}
+    return {"queued": queued, "inbox_created": inbox_created, **flushed}
 
 
 @shared_task(name="app.growth.send_campaigns")
-def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=None, only_salon_id=None) -> dict:
-    """Queue birthday, win-back, and haircut/treatment reminders (email + SMS); ALWAYS suppress opt-outs."""
+def send_campaigns(
+    *,
+    now_utc: datetime | None = None,
+    sender=None,
+    sms_sender=None,
+    push_sender=None,
+    only_salon_id=None,
+) -> dict:
+    """Queue birthday, win-back, and service reminders via Customer Inbox + Web Push (+ optional SMS).
+
+    Never sends reminders or promotions by email — Brevo is strictly for one-time codes only.
+    """
     ref_now = now_utc or utcnow()
     if ref_now.tzinfo is None:
         ref_now = ref_now.replace(tzinfo=timezone.utc)
     queued_count = 0
-    totals = {"sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0, "deferred": 0}
+    inbox_count = 0
+    totals = {
+        "sent": 0,
+        "push_accepted": 0,
+        "push_failed": 0,
+        "push_unsubscribed": 0,
+        "sms_sent": 0,
+        "suppressed": 0,
+        "failed": 0,
+        "deferred": 0,
+    }
 
     salon_ids = [only_salon_id] if only_salon_id is not None else list_active_salon_ids()
     for sid in salon_ids:
@@ -608,6 +788,7 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
                 continue
             today = salon_today(salon, ref_now)
             winback_days = salon.winback_days or current_app.config["WINBACK_DAYS"]
+            push_reminders_on = bool(getattr(salon, "push_reminders_enabled", True))
             reminder_services = (
                 SalonService.query.filter(
                     SalonService.salon_id == salon.id,
@@ -623,39 +804,64 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
                 None,
             )
 
+            subs_by_cust: dict = {}
+            if push_reminders_on:
+                for sub in PushSubscription.query.filter_by(salon_id=salon.id, is_active=True).all():
+                    subs_by_cust.setdefault(sub.customer_id, []).append(sub)
+
             rows = (
                 db.session.query(CustomerProfile, Customer)
                 .join(Customer, Customer.id == CustomerProfile.customer_id)
                 .filter(
                     CustomerProfile.salon_id == salon.id,
-                    CustomerProfile.opted_out_at.is_(None),
                     Customer.is_active.is_(True),
-                    (CustomerProfile.marketing_ok.is_(True)) | (CustomerProfile.sms_ok.is_(True)),
                 )
                 .all()
             )
-            cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
-            menu_link = f"\n\nSee our latest menu: {cust_base}/menu?salon={salon.id}" if cust_base else ""
 
             for profile, customer in rows:
-                email_ok = bool(profile.marketing_ok)
+                if profile.opted_out_at is not None:
+                    continue
+                push_ok = bool(push_reminders_on and profile.push_ok and subs_by_cust.get(customer.id))
                 sms_ok = bool(profile.sms_ok and profile.phone and salon.sms_reminders_enabled)
 
-                if email_ok and salon.birthday_emails_enabled and profile.birthday:
+                def _emit(kind: str, base_key: str, title: str, body: str):
+                    nonlocal inbox_count, queued_count
+                    if _queue_inbox_item_if_new(
+                        salon_id=salon.id,
+                        customer_id=customer.id,
+                        kind=kind,
+                        key=base_key,
+                        title=title,
+                        body=body,
+                        now=ref_now,
+                    ):
+                        inbox_count += 1
+                    if push_ok:
+                        for sub in subs_by_cust[customer.id]:
+                            if _queue_message_if_new(
+                                salon_id=salon.id,
+                                customer_id=customer.id,
+                                kind=kind,
+                                channel="push",
+                                key=f"{base_key}-p-{str(sub.id)[:16]}",
+                                subject=title,
+                                text=body[:300],
+                                subscription_id=sub.id,
+                                now=ref_now,
+                            ):
+                                queued_count += 1
+
+                if salon.birthday_emails_enabled and profile.birthday:
                     born = profile.birthday
                     bday_day = 28 if (born.month, born.day) == (2, 29) and not calendar.isleap(today.year) else born.day
                     if (born.month, bday_day) == (today.month, today.day):
-                        if _queue_message_if_new(
-                            salon_id=salon.id,
-                            customer_id=customer.id,
-                            kind="birthday",
-                            channel="email",
-                            key=f"birthday-{today.year}",
-                            subject=f"Happy birthday from {salon.name}!",
-                            text=f"Happy birthday, {customer.display_name}! Show this email at {salon.name} this week for a birthday treat.",
-                            now=ref_now,
-                        ):
-                            queued_count += 1
+                        _emit(
+                            "birthday",
+                            f"birthday-{today.year}",
+                            f"Happy birthday from {salon.name}!",
+                            f"Happy birthday, {customer.display_name}! Show this note at {salon.name} this week for a birthday treat.",
+                        )
 
                 last_stamped = db.session.query(func.max(Visit.stamped_at)).filter(
                     Visit.customer_id == customer.id,
@@ -663,18 +869,13 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
                     Visit.status == "stamped",
                 ).scalar()
 
-                if email_ok and salon.winback_emails_enabled and last_stamped and (ref_now - last_stamped) >= timedelta(days=winback_days):
-                    if _queue_message_if_new(
-                        salon_id=salon.id,
-                        customer_id=customer.id,
-                        kind="winback",
-                        channel="email",
-                        key=f"winback-{last_stamped.date().isoformat()}",
-                        subject=f"We miss you at {salon.name}",
-                        text=f"We miss you, {customer.display_name}. Your {customer.stamps_balance} stamp(s) are waiting at {salon.name}.",
-                        now=ref_now,
-                    ):
-                        queued_count += 1
+                if salon.winback_emails_enabled and last_stamped and (ref_now - last_stamped) >= timedelta(days=winback_days):
+                    _emit(
+                        "winback",
+                        f"winback-{last_stamped.date().isoformat()}",
+                        f"We miss you at {salon.name}",
+                        f"We miss you, {customer.display_name}. Your {customer.stamps_balance} stamp(s) are waiting at {salon.name}.",
+                    )
 
                 if salon.service_reminders_enabled and services_by_id:
                     from .models import VisitService
@@ -722,33 +923,17 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
 
                     for svc, svc_last in candidates:
                         days_ago = max(1, (ref_now - svc_last).days)
-                        s_code = format_salon_code(salon.id)
-                        contact_email = salon.reply_to_email or salon.email
-                        subj = f"Time for your next {svc.name} at {salon.name} [{s_code}]"
-                        email_text = (
-                            f"Hi {customer.display_name},\n\n"
-                            f"It's been {days_ago} days since your last {svc.name} at {salon.name}. "
-                            f"Drop in soon to keep your look fresh and collect another stamp!"
-                            f"{menu_link}"
-                            f"\n\nSalon: {salon.name} (Code: {s_code})"
-                            + (f" · Contact: {contact_email}" if contact_email else "")
+                        subj = f"Time for your next {svc.name} at {salon.name}"
+                        body_text = (
+                            f"Hi {customer.display_name}, it's been {days_ago} days since your last "
+                            f"{svc.name} at {salon.name}. Drop in soon and collect another stamp!"
                         )
-                        sms_text = (
-                            f"Hi {customer.display_name}, time for your next {svc.name}? "
-                            f"It's been {days_ago} days since your last visit. Visit us soon & collect a stamp!"
+                        _emit(
+                            "service_reminder",
+                            f"svc-{svc.id}-{svc_last.date().isoformat()}",
+                            subj,
+                            body_text,
                         )
-                        if email_ok:
-                            if _queue_message_if_new(
-                                salon_id=salon.id,
-                                customer_id=customer.id,
-                                kind="service_reminder",
-                                channel="email",
-                                key=f"svc-{svc.id}-{svc_last.date().isoformat()}-email",
-                                subject=subj,
-                                text=email_text,
-                                now=ref_now,
-                            ):
-                                queued_count += 1
                         if sms_ok:
                             if _queue_message_if_new(
                                 salon_id=salon.id,
@@ -757,14 +942,19 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
                                 channel="sms",
                                 key=f"svc-{svc.id}-{svc_last.date().isoformat()}-sms",
                                 subject=subj,
-                                text=sms_text,
+                                text=body_text,
                                 now=ref_now,
                             ):
                                 queued_count += 1
             db.session.commit()
 
-            flushed = _flush_queued_messages(ref_now=ref_now, sender=sender, sms_sender=sms_sender, only_salon_id=sid)
+            flushed = _flush_queued_messages(
+                ref_now=ref_now,
+                sms_sender=sms_sender,
+                push_sender=push_sender,
+                only_salon_id=sid,
+            )
             for k in totals:
                 totals[k] += flushed.get(k, 0)
 
-    return {"queued": queued_count, **totals}
+    return {"queued": queued_count, "inbox_created": inbox_count, **totals}

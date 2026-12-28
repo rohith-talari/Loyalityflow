@@ -78,16 +78,23 @@ def _serialize_photo(p, *, public: bool = False):
 def _serialize_update(u):
     return {
         "id": str(u.id),
+        "kind": getattr(u, "kind", None) or "salon_update",
         "title": u.title,
         "body": u.body,
-        "send_email": bool(u.send_email),
+        "send_email": False,
         "send_sms": bool(u.send_sms),
+        "send_push": bool(getattr(u, "send_push", False)),
         "is_public": bool(u.is_public),
         "status": u.status or "published",
         "queued_count": int(u.queued_count or 0),
         "sent_count": int(u.sent_count or 0),
         "failed_count": int(u.failed_count or 0),
         "suppressed_count": int(u.suppressed_count or 0),
+        "push_target_count": int(getattr(u, "push_target_count", 0) or 0),
+        "push_queued_count": int(getattr(u, "push_queued_count", 0) or 0),
+        "push_accepted_count": int(getattr(u, "push_accepted_count", 0) or 0),
+        "push_failed_count": int(getattr(u, "push_failed_count", 0) or 0),
+        "push_unsubscribed_count": int(getattr(u, "push_unsubscribed_count", 0) or 0),
         "created_at": u.created_at.isoformat() if u.created_at else None,
     }
 
@@ -519,18 +526,17 @@ def list_salon_updates(salon_id):
 
 @menu.post("/api/salons/<salon_id>/updates/preview")
 def preview_salon_update(salon_id):
-    """Preview a salon update email/SMS with aggregate recipient counts ONLY (never exposes emails/phones)."""
-    from .email_provider import (
-        email_provider_status,
-        email_sender_address,
-        get_quota_snapshot,
-        salon_marketing_emails_sent_today,
-    )
-    from .models import Customer, CustomerProfile
-    from .security import format_salon_code
-    from .sms import format_sms_body, sms_provider_status
+    """Preview an in-app salon update / push notification (+ optional SMS) with aggregate counts ONLY.
 
-    staff, err = auth_guard(salon_id, "owner", "manager")
+    Email is reserved strictly for one-time sign-in codes, so send_email is always forced false.
+    """
+    from .models import Customer, CustomerProfile, PushSubscription
+    from .security import format_salon_code
+    from .sms import format_sms_body, get_sms_quota_snapshot, salon_marketing_sms_sent_today, sms_provider_status
+    from .tasks import salon_push_used_month
+    from .web_push import vapid_status
+
+    _, err = auth_guard(salon_id, "owner", "manager")
     if err:
         return err
     sid = uuid.UUID(salon_id)
@@ -541,24 +547,50 @@ def preview_salon_update(salon_id):
     data = request.get_json(silent=True) or {}
     title = str(data.get("title") or "").strip()
     body = str(data.get("body") or "").strip()
-    send_email = data.get("send_email", True) is True
+    send_push = data.get("send_push", True) is True
     send_sms = data.get("send_sms", False) is True
     if not title or len(title) > 120 or not body or len(body) > 2000:
         return _fail("Enter a title (max 120 chars) and message (max 2000 chars).")
 
-    email_recipients = (
+    active_members = (
         db.session.query(CustomerProfile.customer_id)
         .join(Customer, Customer.id == CustomerProfile.customer_id)
         .filter(
             CustomerProfile.salon_id == sid,
-            CustomerProfile.marketing_ok.is_(True),
-            CustomerProfile.opted_out_at.is_(None),
             Customer.is_active.is_(True),
         )
         .count()
-        if send_email
-        else 0
     )
+    push_recipients = (
+        db.session.query(db.func.count(db.func.distinct(PushSubscription.customer_id)))
+        .join(CustomerProfile, CustomerProfile.customer_id == PushSubscription.customer_id)
+        .join(Customer, Customer.id == PushSubscription.customer_id)
+        .filter(
+            PushSubscription.salon_id == sid,
+            PushSubscription.is_active.is_(True),
+            CustomerProfile.push_ok.is_(True),
+            CustomerProfile.opted_out_at.is_(None),
+            Customer.is_active.is_(True),
+        )
+        .scalar()
+        or 0
+    )
+    push_active_devices = (
+        db.session.query(db.func.count(PushSubscription.id))
+        .join(CustomerProfile, CustomerProfile.customer_id == PushSubscription.customer_id)
+        .join(Customer, Customer.id == PushSubscription.customer_id)
+        .filter(
+            PushSubscription.salon_id == sid,
+            PushSubscription.is_active.is_(True),
+            CustomerProfile.push_ok.is_(True),
+            CustomerProfile.opted_out_at.is_(None),
+            Customer.is_active.is_(True),
+        )
+        .scalar()
+        or 0
+    )
+    push_unsubscribed = max(0, active_members - int(push_recipients))
+
     sms_recipients = (
         db.session.query(CustomerProfile.customer_id)
         .join(Customer, Customer.id == CustomerProfile.customer_id)
@@ -573,24 +605,16 @@ def preview_salon_update(salon_id):
         if send_sms
         else 0
     )
-    from .sms import get_sms_quota_snapshot, salon_marketing_sms_sent_today
-
-    quota = get_quota_snapshot(current_app.config)
-    sent_today = salon_marketing_emails_sent_today(sid)
-    daily_limit = int(salon.daily_email_limit if salon.daily_email_limit is not None else 100)
+    monthly_push_limit = int(
+        salon.monthly_push_limit
+        if salon.monthly_push_limit is not None
+        else current_app.config.get("DEFAULT_MONTHLY_PUSH_LIMIT", 200)
+    )
+    push_used = salon_push_used_month(sid)
     sms_quota = get_sms_quota_snapshot(current_app.config)
     sms_sent_today = salon_marketing_sms_sent_today(sid)
     sms_daily_limit = int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50)
-    cust_base = (current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or "").rstrip("/")
-    menu_hint = f"\n\nView services & prices: {cust_base}/menu?salon={salon.id}" if cust_base else ""
     salon_code = format_salon_code(salon.id)
-    contact_email = salon.reply_to_email or salon.email or (staff.email if staff else None)
-    body_preview = (
-        f"Hi <Customer Name>,\n\n{body}{menu_hint}\n\n"
-        f"Salon: {salon.name} (Code: {salon_code})"
-        + (f" · Contact: {contact_email}" if contact_email else "")
-        + "\n\nUnsubscribe anytime from this salon's emails: <one-click unsubscribe link>"
-    )
     sms_preview = (
         format_sms_body(
             text=f"{title} — {body}",
@@ -604,27 +628,29 @@ def preview_salon_update(salon_id):
     return jsonify(
         {
             "salon_code": salon_code,
-            "from_name": salon.email_from_name or salon.name,
-            "from_email": email_sender_address(current_app.config),
-            "reply_to": contact_email,
-            "subject": f"{salon.name} [{salon_code}]: {title}",
-            "body_preview": body_preview,
+            "email_codes_only": True,
+            "send_email": False,
+            "send_push": send_push,
+            "inbox_recipients": active_members,
+            "push_recipients": int(push_recipients) if send_push else 0,
+            "push_active_devices": int(push_active_devices) if send_push else 0,
+            "push_unsubscribed_customers": push_unsubscribed,
+            "push_monthly_limit": monthly_push_limit,
+            "push_used_this_month": push_used,
+            "push_remaining_this_month": max(0, monthly_push_limit - push_used),
+            "push_provider": vapid_status(current_app.config),
+            "notification_preview": {
+                "title": f"{salon.name}: {title}",
+                "body": body[:300],
+            },
             "sms_preview": sms_preview,
-            "email_recipients": email_recipients,
             "sms_recipients": sms_recipients,
-            "salon_daily_limit": daily_limit,
-            "salon_sent_today": sent_today,
-            "salon_remaining_today": max(0, daily_limit - sent_today),
-            "global_marketing_remaining": quota["marketing_remaining"],
-            "otp_reserved_daily": quota["otp_reserved"],
             "salon_sms_daily_limit": sms_daily_limit,
             "salon_sms_sent_today": sms_sent_today,
             "salon_sms_remaining_today": max(0, sms_daily_limit - sms_sent_today),
             "global_sms_marketing_remaining": sms_quota["marketing_remaining"],
             "sms_otp_reserved_daily": sms_quota["otp_reserved"],
-            "email_provider": email_provider_status(current_app.config),
             "sms_provider": sms_provider_status(current_app.config),
-            "salon_email_verified": bool(salon.email_verified_at),
         }
     )
 
@@ -632,7 +658,9 @@ def preview_salon_update(salon_id):
 @menu.post("/api/salons/<salon_id>/updates")
 @rate_limit(10, 300, prefix="salon_update_post")
 def create_salon_update(salon_id):
+    from .sms import sms_provider_status
     from .tasks import dispatch_salon_update
+    from .web_push import vapid_status
 
     staff, err = auth_guard(salon_id, "owner", "manager")
     if err:
@@ -641,35 +669,38 @@ def create_salon_update(salon_id):
     data = request.get_json(silent=True) or {}
     title = str(data.get("title") or "").strip()
     body = str(data.get("body") or "").strip()
-    send_email = data.get("send_email", True) is True
+    # Brevo / email is strictly reserved for one-time codes only.
+    send_email = False
+    send_push = data.get("send_push", False) is True
     send_sms = data.get("send_sms", False) is True
     is_public = data.get("is_public", True) is True
 
     if not title or len(title) > 120 or not body or len(body) > 2000:
         return _fail("Enter a title (max 120 chars) and message (max 2000 chars).")
 
-    if send_email or send_sms:
-        from .subscriptions import is_salon_entitled_for_updates
+    from .subscriptions import is_salon_entitled_for_updates
 
-        updates_ok, sub_status = is_salon_entitled_for_updates(sid)
-        if not updates_ok:
-            return jsonify(
-                {
-                    "error": f"Email and SMS updates are paused while your salon plan is {sub_status}. Your data and customer cards are safe.",
-                    "code": "subscription_paused",
-                    "subscription_status": sub_status,
-                }
-            ), 403
+    updates_ok, sub_status = is_salon_entitled_for_updates(sid)
+    if not updates_ok:
+        return jsonify(
+            {
+                "error": f"App notifications and updates are paused while your salon plan is {sub_status}. Your data and customer cards are safe.",
+                "code": "subscription_paused",
+                "subscription_status": sub_status,
+            }
+        ), 403
 
     update = SalonUpdate(
         id=uuid.uuid4(),
         salon_id=sid,
+        kind="salon_update",
         title=title,
         body=body,
         send_email=send_email,
+        send_push=send_push,
         send_sms=send_sms,
         is_public=is_public,
-        status="queued" if (send_email or send_sms) else "published",
+        status="queued" if (send_push or send_sms) else "published",
         created_by_staff_id=staff.id,
         created_at=datetime.now(timezone.utc),
     )
@@ -680,20 +711,19 @@ def create_salon_update(salon_id):
         "salon.update_created",
         update.id,
         entity_type="salon_update",
-        metadata={"send_email": send_email, "send_sms": send_sms, "is_public": is_public},
+        metadata={"send_push": send_push, "send_sms": send_sms, "is_public": is_public, "email_codes_only": True},
     ):
         return _fail("Could not publish update", 409)
 
-    dispatch_stats = dispatch_salon_update(update.id, salon_id=sid) if (send_email or send_sms) else {
-        "queued": 0, "sent": 0, "sms_sent": 0, "suppressed": 0, "failed": 0, "deferred": 0
-    }
+    dispatch_stats = dispatch_salon_update(update.id, salon_id=sid)
     db.session.refresh(update)
-    from .sms import sms_provider_status
 
     return jsonify(
         {
             "update": _serialize_update(update),
             "delivery": dispatch_stats,
+            "email_codes_only": True,
+            "push_provider": vapid_status(current_app.config),
             "sms_provider": sms_provider_status(current_app.config),
         }
     ), 201
