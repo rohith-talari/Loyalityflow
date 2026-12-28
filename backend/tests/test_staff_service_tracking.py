@@ -291,3 +291,49 @@ def test_two_salon_tracking_isolation(app, client, make_salon, make_staff, beare
         json={"items": [{"service_id": str(svc_b.id), "service_staff_id": stf_a["id"]}]},
     )
     assert bad_stf.status_code == 400 and bad_stf.get_json()["code"] == "invalid_service_staff"
+
+    # Cross-salon CSV export blocked
+    assert client.get(f"/api/salons/{salon_b.id}/tracking/export.csv", headers=h_a).status_code == 403
+
+
+def test_export_visit_logs_csv_safe_filtered_and_void_marked(
+    app, client, make_salon, make_staff, bearer_headers, join_customer
+):
+    salon, owner, headers = _setup_salon_owner(client, make_salon, make_staff, bearer_headers, "CSV Salon", "csv@test.local")
+    client.patch(f"/api/salons/{salon.id}/settings", headers=headers, json={"track_staff_services": True})
+    svc_cut = SalonService(salon_id=salon.id, name="=CMD('x')", category="Haircuts & Styling", price_minor=45000, is_active=True)
+    db.session.add(svc_cut)
+    db.session.commit()
+    stf = client.post(f"/api/salons/{salon.id}/service-staff", headers=headers, json={"name": "Priya"}).get_json()
+    cust = join_customer(salon.id, name="+Formula Name", email="secret@example.com")
+    v1 = _scan(salon, cust)
+
+    save_r = client.put(
+        f"/api/salons/{salon.id}/visits/{v1.id}/details",
+        headers=headers,
+        json={"items": [{"service_id": str(svc_cut.id), "service_staff_id": stf["id"]}]},
+    )
+    assert save_r.status_code == 200
+
+    res = client.get(f"/api/salons/{salon.id}/tracking/export.csv", headers=headers)
+    assert res.status_code == 200
+    assert "text/csv" in res.headers["Content-Type"]
+    assert "attachment;" in res.headers["Content-Disposition"]
+    assert res.headers["X-Content-Type-Options"] == "nosniff"
+    body = res.get_data(as_text=True)
+    assert "listed_service_value" in body
+    assert "payment received" not in body.lower()
+    assert "secret@example.com" not in body
+    assert "'=CMD('x')" in body
+    assert "'+Formula Name" in body
+    assert "450.00" in body
+    assert AuditLog.query.filter_by(salon_id=salon.id, event_type="visit.logs_exported_csv").count() == 1
+
+    # Voiding excludes it from reports in CSV export too
+    void_stamp_atomic(salon=salon, staff=owner, visit_id=v1.id, reason="Mistake")
+    res_void = client.get(f"/api/salons/{salon.id}/tracking/export.csv?status=voided", headers=headers)
+    assert res_void.status_code == 200
+    lines = res_void.get_data(as_text=True).strip().splitlines()
+    assert len(lines) == 2
+    assert ",voided,saved,yes," in lines[1]
+    assert ",no," in lines[1]

@@ -1,7 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ApiError, ownerFetch, ownerLoginUrl, setTabSessionSlot } from "../../lib/api";
+import { ApiError, ownerDownload, ownerFetch, ownerLoginUrl, setTabSessionSlot } from "../../lib/api";
 import {
   ServiceStaffItem,
   TrackingServiceOption,
@@ -122,6 +122,7 @@ export default function ReportsPage() {
   const [report, setReport] = useState<ReportResponse | null>(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
+  const [downloading, setDownloading] = useState(false);
   const [enterTarget, setEnterTarget] = useState<{ visit_id: string; customer_name: string; stamped_at: string } | null>(null);
 
   useEffect(() => {
@@ -194,6 +195,29 @@ export default function ReportsPage() {
   const trackingEnabled = pending?.enabled ?? history?.enabled ?? report?.enabled ?? false;
   const currency = report?.totals.currency || "INR";
 
+  async function downloadCsv() {
+    if (!salonId || downloading) return;
+    setDownloading(true);
+    setError("");
+    try {
+      const qs = new URLSearchParams();
+      if (fromDate) qs.set("from", fromDate);
+      if (toDate) qs.set("to", toDate);
+      if (staffFilter) qs.set("service_staff_id", staffFilter);
+      if (serviceFilter) qs.set("service_id", serviceFilter);
+      if (statusFilter && statusFilter !== "all") qs.set("status", statusFilter);
+      await ownerDownload(
+        `/api/salons/${encodeURIComponent(salonId)}/tracking/export.csv?${qs.toString()}`,
+        `visit-logs-${fromDate || "all"}-to-${toDate || "today"}.csv`
+      );
+      setNotice("Logs downloaded as CSV.");
+    } catch (e) {
+      setError((e as Error).message || "Could not download CSV logs.");
+    } finally {
+      setDownloading(false);
+    }
+  }
+
   return (
     <OwnerShell title="REPORTS" salonId={salonId}>
       <div className="row between" style={{ gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
@@ -203,9 +227,21 @@ export default function ReportsPage() {
             Visits &amp; <em>reports.</em>
           </h1>
         </div>
-        <button type="button" className="button secondary" onClick={() => void loadData()}>
-          Refresh
-        </button>
+        <div className="row" style={{ gap: 6, flexWrap: "wrap" }}>
+          {canViewReport && (
+            <button
+              type="button"
+              className="button secondary"
+              disabled={downloading || !salonId}
+              onClick={() => void downloadCsv()}
+            >
+              {downloading ? "Downloading…" : "Download logs (CSV)"}
+            </button>
+          )}
+          <button type="button" className="button secondary" onClick={() => void loadData()}>
+            Refresh
+          </button>
+        </div>
       </div>
 
       {notice && (

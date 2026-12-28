@@ -243,6 +243,42 @@ export async function ownerUpload<T = Record<string, unknown>>(
   return data as T;
 }
 
+export async function ownerDownload(path: string, fallbackFilename: string): Promise<void> {
+  const slot = effectiveSlotFor(path);
+  const exec = () => {
+    const headers: Record<string, string> = {};
+    if (slot) headers["X-Salon-Session"] = slot;
+    return fetch(`${API}${path}`, {
+      method: "GET",
+      cache: "no-store",
+      credentials: "include",
+      headers,
+    });
+  };
+  let res = await exec();
+  if (res.status === 401) {
+    const refreshed = await tryRefreshOwner(slot);
+    if (refreshed) res = await exec();
+  }
+  if (!res.ok) {
+    const ct = res.headers.get("content-type") ?? "";
+    const data = ct.includes("application/json") ? await res.json() : {};
+    throw new ApiError(data.error || "Download failed. Please try again.", res.status, data.code);
+  }
+  const cd = res.headers.get("content-disposition") ?? "";
+  const match = cd.match(/filename="([^"]+)"/i);
+  const filename = match ? match[1] : fallbackFilename;
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 export async function ownerSessions(): Promise<OwnerSessionInfo[]> {
   try {
     const res = await ownerFetch<{ sessions: OwnerSessionInfo[] }>("/api/auth/sessions", { skipRefresh: true });

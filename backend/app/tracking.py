@@ -1,12 +1,14 @@
 """Optional staff & service tracking: non-login service staff, 5-minute popup queue, locked snapshots & reports."""
 from __future__ import annotations
 
+import csv
+import io
 import uuid
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, Response, jsonify, request
 from sqlalchemy import and_, or_, select
 
 from .audit import record_audit
@@ -853,4 +855,166 @@ def tracking_report(salon_id):
             "staff_options": [_serialize_service_staff(r) for r in all_staff],
             "service_options": [_serialize_service_option(r) for r in all_services],
         }
+    )
+
+
+@tracking.get("/api/salons/<salon_id>/tracking/export.csv")
+def export_visit_logs_csv(salon_id):
+    """Download filtered visit & service logs as an on-demand in-memory CSV (formula-injection safe)."""
+    from .salon_registry import _csv_cell
+
+    actor, err = auth_guard(salon_id, "owner", "manager")
+    if err:
+        return err
+    salon = get_salon(salon_id)
+    if not salon:
+        return error("Salon not found", 404)
+    try:
+        start_date, end_date, start_utc, end_utc, tz = _date_bounds_utc(
+            salon,
+            (request.args.get("from") or "").strip() or None,
+            (request.args.get("to") or "").strip() or None,
+            default_days=30,
+        )
+    except ValueError as exc:
+        return error(str(exc), 400)
+
+    staff_filter_raw = (request.args.get("service_staff_id") or "").strip()
+    service_filter_raw = (request.args.get("service_id") or "").strip()
+    status_filter = (request.args.get("status") or "all").strip().lower()
+    staff_filter = None
+    service_filter = None
+    try:
+        if staff_filter_raw:
+            staff_filter = uuid.UUID(staff_filter_raw)
+        if service_filter_raw:
+            service_filter = uuid.UUID(service_filter_raw)
+    except ValueError:
+        return error("Invalid filter ID", 400)
+
+    q = (
+        select(Visit, Customer)
+        .join(Customer, Customer.id == Visit.customer_id)
+        .where(Visit.salon_id == salon.id)
+    )
+    if start_utc:
+        q = q.where(Visit.stamped_at >= start_utc)
+    if end_utc:
+        q = q.where(Visit.stamped_at < end_utc)
+    if status_filter == "voided":
+        q = q.where(Visit.status == "voided")
+    elif status_filter in ("saved", "pending", "skipped"):
+        q = q.where(Visit.status == "stamped", Visit.details_status == status_filter)
+
+    rows = db.session.execute(q.order_by(Visit.stamped_at.desc()).limit(5000)).all()
+    vs_map = _load_visit_services_map(salon.id, [v.id for v, _ in rows])
+
+    buf = io.StringIO()
+    writer = csv.writer(buf, lineterminator="\n")
+    writer.writerow(
+        [
+            "visit_date",
+            "visit_time",
+            "visit_id",
+            "member_code",
+            "customer_name",
+            "visit_status",
+            "details_status",
+            "details_locked",
+            "service_name",
+            "staff_name",
+            "listed_service_value",
+            "currency",
+            "included_in_reports",
+            "saved_at",
+            "void_reason",
+        ]
+    )
+
+    exported_rows = 0
+    for v, c in rows:
+        lines = vs_map.get(v.id, [])
+        if staff_filter and not any(ln.service_staff_id == staff_filter for ln in lines):
+            continue
+        if service_filter and not any(ln.service_id == service_filter for ln in lines):
+            continue
+
+        local_dt = v.stamped_at.astimezone(tz)
+        saved_str = v.details_saved_at.astimezone(tz).isoformat() if v.details_saved_at else ""
+        included = "yes" if (v.status == "stamped" and v.details_status == "saved") else "no"
+        locked = "yes" if v.details_status == "saved" else "no"
+
+        if lines:
+            for ln in lines:
+                if staff_filter and ln.service_staff_id != staff_filter:
+                    continue
+                if service_filter and ln.service_id != service_filter:
+                    continue
+                writer.writerow(
+                    [
+                        _csv_cell(local_dt.date().isoformat()),
+                        _csv_cell(local_dt.strftime("%H:%M")),
+                        _csv_cell(v.id),
+                        _csv_cell(c.member_code),
+                        _csv_cell(c.display_name),
+                        _csv_cell(v.status),
+                        _csv_cell(v.details_status),
+                        locked,
+                        _csv_cell(ln.service_name_snapshot),
+                        _csv_cell(ln.staff_name_snapshot),
+                        f"{(int(ln.price_minor_snapshot or 0) / 100):.2f}",
+                        _csv_cell(ln.currency_snapshot or "INR"),
+                        included,
+                        _csv_cell(saved_str),
+                        _csv_cell(v.void_reason or ""),
+                    ]
+                )
+                exported_rows += 1
+        else:
+            writer.writerow(
+                [
+                    _csv_cell(local_dt.date().isoformat()),
+                    _csv_cell(local_dt.strftime("%H:%M")),
+                    _csv_cell(v.id),
+                    _csv_cell(c.member_code),
+                    _csv_cell(c.display_name),
+                    _csv_cell(v.status),
+                    _csv_cell(v.details_status),
+                    locked,
+                    "",
+                    "",
+                    "",
+                    "",
+                    "no",
+                    _csv_cell(saved_str),
+                    _csv_cell(v.void_reason or ""),
+                ]
+            )
+            exported_rows += 1
+
+    record_audit(
+        "visit.logs_exported_csv",
+        salon_id=salon.id,
+        actor_staff_id=actor.id,
+        actor_type="staff",
+        entity_type="salon",
+        entity_id=salon.id,
+        metadata={
+            "from": start_date.isoformat() if start_date else None,
+            "to": end_date.isoformat() if end_date else None,
+            "status": status_filter,
+            "rows": exported_rows,
+        },
+    )
+    db.session.commit()
+
+    fname = f"visit-logs-{start_date.isoformat() if start_date else 'all'}-to-{end_date.isoformat() if end_date else 'today'}.csv"
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="{fname}"',
+            "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store",
+        },
     )
