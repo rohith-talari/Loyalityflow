@@ -190,15 +190,19 @@ def test_service_reminders_and_salon_updates_email_and_sms_with_opt_out(
         sender=lambda **kw: (sent_emails.append(kw), True)[1],
         sms_sender=lambda **kw: (sent_sms.append(kw), True)[1],
     )
-    # Alice gets 1 haircut reminder email + 1 SMS; Bob opted out (0); Carol's keratin 120d not due yet (0)
-    assert any(e["to"] == "alice@v.test" and "Haircut & Styling" in e["subject"] for e in sent_emails)
+    from app.models import CustomerInboxItem
+
+    # Alice gets 1 haircut reminder in Updates Inbox + 1 SMS; ZERO emails; Carol's keratin 120d not due yet (0)
+    assert sent_emails == []
+    alice_inbox = CustomerInboxItem.query.filter_by(salon_id=salon.id, customer_id=__import__("uuid").UUID(alice["id"])).all()
+    carol_inbox = CustomerInboxItem.query.filter_by(salon_id=salon.id, customer_id=__import__("uuid").UUID(carol["id"])).all()
+    assert any("Haircut & Styling" in it.title for it in alice_inbox)
+    assert not any("Keratin" in it.title for it in carol_inbox)
     assert any(s["to"] == "+919876543210" and "Haircut & Styling" in s["text"] for s in sent_sms)
-    assert not any(e["to"] == "bob@v.test" for e in sent_emails)
     assert not any(s["to"] == "+919876543211" for s in sent_sms)
-    assert not any(e["to"] == "carol@v.test" and "Keratin" in e["subject"] for e in sent_emails)
     assert res["sms_sent"] == 1
 
-    # Salon update posts publicly & sends email + SMS only to opted-in clients
+    # Salon update posts publicly & sends SMS only to opted-in clients (NEVER promotional emails)
     sent_emails.clear()
     sent_sms.clear()
     with patch("app.tasks.deliver_email", side_effect=lambda **kw: (sent_emails.append(kw), True)[1]), patch(
@@ -210,7 +214,7 @@ def test_service_reminders_and_salon_updates_email_and_sms_with_opt_out(
             json={"title": "Festive Offer", "body": "20% off all facials this week!", "send_email": True, "send_sms": True, "is_public": True},
         )
     assert upd.status_code == 201, upd.get_json()
-    assert {e["to"] for e in sent_emails} == {"alice@v.test", "carol@v.test"}
+    assert sent_emails == []
     assert [s["to"] for s in sent_sms] == ["+919876543210"]
 
     # Update appears on public customer menu AND customer card!
