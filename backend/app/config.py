@@ -154,6 +154,15 @@ class Config:
     SMS_DAILY_GLOBAL_LIMIT = _int("SMS_DAILY_GLOBAL_LIMIT", 200)
     SMS_OTP_RESERVED_DAILY = _int("SMS_OTP_RESERVED_DAILY", 50)
 
+    # Amazon SES v2 HTTPS API (keys strictly from env vars — never stored in DB)
+    AWS_ACCESS_KEY_ID = os.environ.get("AWS_ACCESS_KEY_ID", "").strip()
+    AWS_SECRET_ACCESS_KEY = os.environ.get("AWS_SECRET_ACCESS_KEY", "").strip()
+    AWS_SESSION_TOKEN = os.environ.get("AWS_SESSION_TOKEN", "").strip()
+    AWS_SES_REGION = os.environ.get("AWS_SES_REGION", "ap-south-1").strip()
+
+    # Audit retention & off-server encrypted backups (keys strictly from env vars)
+    AUDIT_RETENTION_DAYS = _int("AUDIT_RETENTION_DAYS", 365)
+
     # Optional SMTP fallback settings
     SMTP_HOST = os.environ.get("SMTP_HOST", "")
     SMTP_PORT = _int("SMTP_PORT", 587)
@@ -245,5 +254,10 @@ class Config:
                 raise RuntimeError("EMAIL_FROM must be set to a verified sender address in production")
             if provider == "brevo" and not str(app_config.get("BREVO_API_KEY") or "").strip():
                 raise RuntimeError("BREVO_API_KEY must be set in production when EMAIL_PROVIDER=brevo")
+            if provider == "ses" and (
+                not str(app_config.get("AWS_ACCESS_KEY_ID") or "").strip()
+                or not str(app_config.get("AWS_SECRET_ACCESS_KEY") or "").strip()
+            ):
+                raise RuntimeError("AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY must be set when EMAIL_PROVIDER=ses")
             if provider == "smtp" and not str(app_config.get("SMTP_HOST") or "").strip():
                 raise RuntimeError("SMTP_HOST must be set in production when EMAIL_PROVIDER=smtp")

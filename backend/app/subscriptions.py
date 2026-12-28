@@ -175,6 +175,20 @@ def _record_sub_event(
             created_at=now or utcnow(),
         )
     )
+    try:
+        from .audit import record_audit
+
+        mapped_actor = actor_type if actor_type in ("staff", "customer", "system", "webhook") else "system"
+        record_audit(
+            f"subscription.{event_type}"[:64],
+            salon_id=salon_id,
+            actor_type=mapped_actor,
+            entity_type="salon_subscription",
+            entity_id=salon_id,
+            metadata={"reason": (reason or "")[:200], **(meta or {})},
+        )
+    except Exception:
+        pass
 
 
 def apply_verified_payment(

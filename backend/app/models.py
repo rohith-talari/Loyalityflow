@@ -483,6 +483,7 @@ class Message(db.Model):
     attempts = db.Column(db.Integer, nullable=False, default=0)
     last_error = db.Column(db.String(255), nullable=True)
     sent_at = db.Column(UTCDateTime(), nullable=True)
+    claimed_at = db.Column(UTCDateTime(), nullable=True)
     suppressed_at = db.Column(UTCDateTime(), nullable=True)
     suppression_reason = db.Column(db.String(120), nullable=True)
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
@@ -493,7 +494,7 @@ class Message(db.Model):
         CheckConstraint("kind IN ('birthday','winback','service_reminder','salon_update')", name="ck_messages_kind"),
         CheckConstraint("channel IN ('email','sms')", name="ck_messages_channel"),
         CheckConstraint("priority IN ('transactional','marketing')", name="ck_messages_priority"),
-        CheckConstraint("status IN ('queued','sent','suppressed','failed')", name="ck_messages_status"),
+        CheckConstraint("status IN ('queued','sending','sent','suppressed','failed')", name="ck_messages_status"),
     )
 
 
@@ -564,6 +565,7 @@ class AuditLog(db.Model):
     created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, index=True)
 
     __table_args__ = (
+        db.Index("ix_audit_logs_salon_created_event", "salon_id", "created_at", "event_type"),
         db.Index(
             "ix_audit_logs_phone_verify_lookup",
             "salon_id",
@@ -735,6 +737,31 @@ class SalonRegistryExport(db.Model):
 
 
 # ---------- Host Admin (Singleton) & Salon Subscriptions (Billing: Owners Only) ----------
+
+class PlatformSettings(db.Model):
+    """Singleton host-only runtime configuration (never stores API keys or passwords)."""
+
+    __tablename__ = "platform_settings"
+    id = db.Column(db.String(16), primary_key=True, default="global")
+    email_provider = db.Column(db.String(16), nullable=False, default="")
+    email_from = db.Column(db.String(255), nullable=False, default="")
+    email_from_name = db.Column(db.String(120), nullable=False, default="LoyaltyFlow")
+    ses_region = db.Column(db.String(32), nullable=False, default="ap-south-1")
+    email_test_ok_at = db.Column(UTCDateTime(), nullable=True)
+    email_test_provider = db.Column(db.String(16), nullable=True)
+    email_test_sender = db.Column(db.String(255), nullable=True)
+    email_test_recipient_masked = db.Column(db.String(160), nullable=True)
+    audit_retention_days = db.Column(db.Integer, nullable=False, default=365)
+    last_backup_at = db.Column(UTCDateTime(), nullable=True)
+    last_backup_status = db.Column(db.String(32), nullable=True)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        CheckConstraint("id = 'global'", name="ck_platform_settings_singleton"),
+        CheckConstraint("email_provider IN ('','brevo','ses','smtp')", name="ck_platform_email_provider"),
+        CheckConstraint("audit_retention_days >= 30 AND audit_retention_days <= 3650", name="ck_platform_retention"),
+    )
+
 
 class HostAdmin(db.Model):
     """Singleton host administrator account enforced by CHECK (id = 'host'). No signup."""

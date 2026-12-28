@@ -5,6 +5,42 @@ from .logging_utils import redact
 from .models import AuditLog
 
 
+def mask_email(value: str | None) -> str:
+    s = str(value or "").strip()
+    if not s or "@" not in s:
+        return ""
+    local, domain = s.split("@", 1)
+    l_mask = (local[:1] + "***") if local else "***"
+    parts = domain.split(".")
+    d_head = parts[0][:1] + "***" if parts[0] else "***"
+    d_tail = ".".join(parts[1:])
+    return f"{l_mask}@{d_head}" + (f".{d_tail}" if d_tail else "")
+
+
+def mask_phone(value: str | None) -> str:
+    s = "".join(ch for ch in str(value or "") if ch.isdigit())
+    if len(s) < 4:
+        return "****" if s else ""
+    return ("*" * max(4, len(s) - 4)) + s[-4:]
+
+
+def mask_contact_in_metadata(value):
+    if isinstance(value, dict):
+        out = {}
+        for k, v in value.items():
+            kl = str(k).lower()
+            if kl in ("email", "owner_email", "reply_to", "reply_to_email", "salon_email") and isinstance(v, str):
+                out[k] = mask_email(v)
+            elif kl in ("phone", "mobile", "recipient") and isinstance(v, str):
+                out[k] = mask_email(v) if "@" in v else mask_phone(v)
+            else:
+                out[k] = mask_contact_in_metadata(v)
+        return out
+    if isinstance(value, list):
+        return [mask_contact_in_metadata(v) for v in value]
+    return value
+
+
 def record_audit(
     event_type: str,
     *,

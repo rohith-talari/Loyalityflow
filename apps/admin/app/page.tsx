@@ -122,6 +122,8 @@ export default function HostDashboardPage() {
           <h1 style={{ margin: "4px 0 0", fontSize: 28 }}>Salons &amp; Subscriptions</h1>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <Link href="/email" className="btn secondary">Email Provider</Link>
+          <Link href="/system" className="btn secondary">System Health</Link>
           <Link href="/audit" className="btn secondary">Audit Log</Link>
           <button type="button" className="btn secondary" disabled={busy} onClick={() => void reconcile()}>
             Reconcile Payments

@@ -69,6 +69,7 @@ def create_app(config_override: dict | None = None, *, redis_client=None) -> Fla
     from .customer_auth import customer_auth
     from .growth import growth
     from .host_admin import host_admin
+    from .host_admin_ops import host_ops
     from .referrals import referrals
     from .routes import api
     from .subscriptions import subscriptions
@@ -80,6 +81,7 @@ def create_app(config_override: dict | None = None, *, redis_client=None) -> Fla
     app.register_blueprint(customer_auth)
     app.register_blueprint(subscriptions)
     app.register_blueprint(host_admin)
+    app.register_blueprint(host_ops)
     from .menu import menu
     app.register_blueprint(menu)
     from .tracking import tracking

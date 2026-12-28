@@ -32,6 +32,19 @@ REDACTED_KEYS = frozenset({
     "otp",
     "otp_code",
     "code_hash",
+    "api_key",
+    "brevo_api_key",
+    "aws_access_key_id",
+    "aws_secret_access_key",
+    "aws_session_token",
+    "razorpay_key_secret",
+    "razorpay_webhook_secret",
+    "totp_secret",
+    "totp_secret_enc",
+    "recovery_code",
+    "kiosk_token",
+    "kiosk_token_hash",
+    "member_token_hash",
 })
 
 

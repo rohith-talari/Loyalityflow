@@ -321,11 +321,15 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
     salon_sent_cache: dict = {}
     salon_sms_sent_cache: dict = {}
 
+    stale_cutoff = ref_now - timedelta(minutes=15)
     q = (
         db.session.query(Message, CustomerProfile, Salon)
         .join(CustomerProfile, CustomerProfile.customer_id == Message.customer_id)
         .join(Salon, Salon.id == Message.salon_id)
-        .filter(Message.status == "queued", Message.sent_at.is_(None))
+        .filter(
+            Message.sent_at.is_(None),
+            (Message.status == "queued") | ((Message.status == "sending") & (Message.claimed_at < stale_cutoff)),
+        )
         .order_by(Message.created_at.asc())
     )
     if only_salon_id is not None:
@@ -334,6 +338,17 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
     pending = q.all()
     api_base = current_app.config.get("PUBLIC_API_BASE_URL") or current_app.config.get("PUBLIC_CUSTOMER_BASE_URL") or ""
     for message, profile, salon in pending:
+        # Atomically claim row before calling provider so concurrent workers or provider switches never double-send.
+        claimed = db.session.query(Message).filter(
+            Message.id == message.id,
+            Message.sent_at.is_(None),
+            (Message.status == "queued") | ((Message.status == "sending") & (Message.claimed_at < stale_cutoff)),
+        ).update({"status": "sending", "claimed_at": ref_now}, synchronize_session=False)
+        db.session.commit()
+        if not claimed:
+            continue
+        db.session.refresh(message)
+
         if message.update_id:
             touched_updates.add(message.update_id)
         channel = message.channel or "email"
@@ -360,13 +375,19 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
             # 1. Per-salon daily limit (leaves remaining messages queued for next window)
             if salon.id not in salon_sent_cache:
                 salon_sent_cache[salon.id] = salon_marketing_emails_sent_today(salon.id, now_utc=ref_now)
-            if salon_sent_cache[salon.id] >= int(salon.daily_email_limit or 100):
+            if salon_sent_cache[salon.id] >= int(salon.daily_email_limit if salon.daily_email_limit is not None else 100):
+                message.status = "queued"
+                message.claimed_at = None
+                db.session.commit()
                 deferred_count += 1
                 continue
 
             # 2. Shared provider quota (strictly stops before OTP-reserved headroom)
             quota_ok, quota_reason = reserve_email_quota(message.priority or "marketing", current_app.config, now_utc=ref_now)
             if not quota_ok:
+                message.status = "queued"
+                message.claimed_at = None
+                db.session.commit()
                 deferred_count += 1
                 current_app.logger.info(
                     "marketing_email_deferred_for_quota",
@@ -378,6 +399,9 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
             if salon.id not in salon_sms_sent_cache:
                 salon_sms_sent_cache[salon.id] = salon_marketing_sms_sent_today(salon.id, now_utc=ref_now)
             if salon_sms_sent_cache[salon.id] >= int(salon.daily_sms_limit if salon.daily_sms_limit is not None else 50):
+                message.status = "queued"
+                message.claimed_at = None
+                db.session.commit()
                 deferred_count += 1
                 continue
 
@@ -386,6 +410,9 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
                 message.priority or "marketing", current_app.config, now_utc=ref_now
             )
             if not sms_quota_ok:
+                message.status = "queued"
+                message.claimed_at = None
+                db.session.commit()
                 deferred_count += 1
                 current_app.logger.info(
                     "marketing_sms_deferred_for_quota",
@@ -404,6 +431,7 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
                 if delivered:
                     message.status = "sent"
                     message.sent_at = ref_now
+                    message.claimed_at = None
                     sms_sent_count += 1
                     sent_count += 1
                     salon_sms_sent_cache[salon.id] = salon_sms_sent_cache.get(salon.id, 0) + 1
@@ -411,8 +439,11 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
                     release_sms_quota(message.priority or "marketing", now_utc=ref_now)
                     sms_code, sms_err = get_last_sms_error()
                     message.last_error = (sms_err or "SMS provider rejected message")[:255]
+                    message.claimed_at = None
                     if sms_code == "sms_unconfigured" or message.attempts >= 5:
                         message.status = "failed"
+                    else:
+                        message.status = "queued"
                     failed_count += 1
             else:
                 unsub_token = generate_unsubscribe_token(
@@ -440,12 +471,16 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
                 if delivered:
                     message.status = "sent"
                     message.sent_at = ref_now
+                    message.claimed_at = None
                     sent_count += 1
                     salon_sent_cache[salon.id] = salon_sent_cache.get(salon.id, 0) + 1
                 else:
                     release_email_quota(message.priority or "marketing", now_utc=ref_now)
+                    message.claimed_at = None
                     if message.attempts >= 5:
                         message.status = "failed"
+                    else:
+                        message.status = "queued"
                     failed_count += 1
             db.session.commit()
         except (OSError, smtplib.SMTPException, urllib.error.URLError) as exc:
@@ -454,8 +489,11 @@ def _flush_queued_messages(*, ref_now: datetime, sender=None, sms_sender=None, o
             elif channel == "sms":
                 release_sms_quota(message.priority or "marketing", now_utc=ref_now)
             message.last_error = str(exc)[:255]
+            message.claimed_at = None
             if message.attempts >= 5:
                 message.status = "failed"
+            else:
+                message.status = "queued"
             failed_count += 1
             db.session.commit()
             current_app.logger.exception(
