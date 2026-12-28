@@ -480,6 +480,13 @@ def tag_visit_service(salon_id, visit_id):
     visit = Visit.query.filter_by(id=visit_id, salon_id=sid).first()
     if not visit:
         return _fail("Check-in not found", 404)
+    if visit.details_status == "saved":
+        return jsonify(
+            {
+                "error": "These visit details are already saved and cannot be changed.",
+                "code": "details_locked",
+            }
+        ), 409
     data = request.get_json(silent=True) or {}
     raw_service_id = data.get("service_id")
     if raw_service_id in (None, ""):

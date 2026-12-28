@@ -1857,6 +1857,7 @@ def get_salon_settings(salon_id):
                 "winback_emails_enabled": salon.winback_emails_enabled,
                 "service_reminders_enabled": salon.service_reminders_enabled,
                 "sms_reminders_enabled": salon.sms_reminders_enabled,
+                "track_staff_services": bool(salon.track_staff_services),
                 "winback_days": salon.winback_days,
                 "email_from_name": salon.email_from_name or "",
                 "reply_to_email": salon.reply_to_email or "",
@@ -1991,6 +1992,11 @@ def update_salon_settings(salon_id):
     if "sms_reminders_enabled" in data:
         salon.sms_reminders_enabled = bool(data["sms_reminders_enabled"])
         changes["sms_reminders_enabled"] = salon.sms_reminders_enabled
+    if "track_staff_services" in data:
+        if type(data["track_staff_services"]) is not bool:
+            return fail("track_staff_services must be true or false")
+        salon.track_staff_services = data["track_staff_services"]
+        changes["track_staff_services"] = salon.track_staff_services
     if "winback_days" in data:
         val = data["winback_days"]
         if type(val) is not int or not 1 <= val <= 365:

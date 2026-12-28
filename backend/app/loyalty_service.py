@@ -729,6 +729,8 @@ def scan_to_stamp_atomic(
             longitude=None,
             accuracy_meters=accuracy,
             distance_meters=distance,
+            tracking_enabled_at_visit=bool(salon.track_staff_services),
+            details_status=("pending" if salon.track_staff_services else "not_tracked"),
             stamped_at=now,
             created_at=now,
         )

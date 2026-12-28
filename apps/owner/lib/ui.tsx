@@ -9,6 +9,7 @@ import {
   ownerSessions,
   resolveCurrentSlot,
 } from "./api";
+import { VisitTrackingQueue } from "../components/VisitTrackingQueue";
 
 function ownerBgForPath(pathname: string): string {
   if (pathname === "/dashboard") return "/images/hero-1.jpg";
@@ -305,6 +306,8 @@ export function OwnerShell({
       </header>
 
       <main className={showNav ? "shell" : wide ? "shell no-nav" : "shell narrow no-nav"}>{children}</main>
+
+      {showNav && <VisitTrackingQueue salonId={salonId} />}
 
       {showNav && (
         <nav className="bottom-nav no-print" aria-label="Owner navigation">

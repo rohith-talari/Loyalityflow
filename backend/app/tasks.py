@@ -609,7 +609,10 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
                         queued_count += 1
 
                 if salon.service_reminders_enabled and services_by_id:
-                    tagged = (
+                    from .models import VisitService
+
+                    tagged_map: dict = {}
+                    for svc_id, svc_last in (
                         db.session.query(Visit.service_id, func.max(Visit.stamped_at))
                         .filter(
                             Visit.customer_id == customer.id,
@@ -619,7 +622,25 @@ def send_campaigns(*, now_utc: datetime | None = None, sender=None, sms_sender=N
                         )
                         .group_by(Visit.service_id)
                         .all()
-                    )
+                    ):
+                        if svc_id and svc_last:
+                            tagged_map[svc_id] = svc_last
+                    for svc_id, svc_last in (
+                        db.session.query(VisitService.service_id, func.max(Visit.stamped_at))
+                        .join(Visit, Visit.id == VisitService.visit_id)
+                        .filter(
+                            Visit.customer_id == customer.id,
+                            Visit.salon_id == salon.id,
+                            VisitService.salon_id == salon.id,
+                            Visit.status == "stamped",
+                            VisitService.service_id.isnot(None),
+                        )
+                        .group_by(VisitService.service_id)
+                        .all()
+                    ):
+                        if svc_id and svc_last and (svc_id not in tagged_map or svc_last > tagged_map[svc_id]):
+                            tagged_map[svc_id] = svc_last
+                    tagged = list(tagged_map.items())
                     candidates: list[tuple[SalonService, datetime]] = []
                     for svc_id, svc_last in tagged:
                         svc = services_by_id.get(svc_id)

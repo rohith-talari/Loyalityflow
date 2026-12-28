@@ -34,6 +34,7 @@ class Salon(db.Model):
     winback_emails_enabled = db.Column(db.Boolean, nullable=False, default=True)
     service_reminders_enabled = db.Column(db.Boolean, nullable=False, default=True)
     sms_reminders_enabled = db.Column(db.Boolean, nullable=False, default=False)
+    track_staff_services = db.Column(db.Boolean, nullable=False, default=False)
     winback_days = db.Column(db.Integer, nullable=False, default=45)
     email_from_name = db.Column(db.String(120), nullable=True)
     reply_to_email = db.Column(db.String(255), nullable=True)
@@ -352,6 +353,11 @@ class Visit(db.Model):
     distance_meters = db.Column(db.Float, nullable=True)
     stamped_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
     service_id = db.Column(GUID(), db.ForeignKey("salon_services.id", ondelete="SET NULL"), nullable=True)
+    tracking_enabled_at_visit = db.Column(db.Boolean, nullable=False, default=False)
+    details_status = db.Column(db.String(16), nullable=False, default="not_tracked")
+    details_saved_at = db.Column(UTCDateTime(), nullable=True)
+    details_skipped_at = db.Column(UTCDateTime(), nullable=True)
+    details_saved_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
     voided_at = db.Column(UTCDateTime(), nullable=True)
     voided_by_staff_id = db.Column(GUID(), db.ForeignKey("staff.id", ondelete="SET NULL"), nullable=True)
     void_reason = db.Column(db.String(255), nullable=True)
@@ -360,6 +366,14 @@ class Visit(db.Model):
     __table_args__ = (
         db.Index("ix_visit_customer_salon_status_stamped", "customer_id", "salon_id", "status", "stamped_at"),
         db.Index("ix_visit_customer_salon_created", "customer_id", "salon_id", "created_at"),
+        db.Index(
+            "ix_visits_salon_pending_details",
+            "salon_id",
+            "details_status",
+            "stamped_at",
+            postgresql_where=text("status = 'stamped' AND details_status = 'pending'"),
+            sqlite_where=text("status = 'stamped' AND details_status = 'pending'"),
+        ),
         db.Index(
             "uq_visits_customer_qr_stamped",
             "customer_id",
@@ -370,6 +384,10 @@ class Visit(db.Model):
         ),
         CheckConstraint("source IN ('qr_scan')", name="ck_visit_source"),
         CheckConstraint("status IN ('stamped','voided')", name="ck_visit_status"),
+        CheckConstraint(
+            "details_status IN ('not_tracked','pending','saved','skipped')",
+            name="ck_visit_details_status",
+        ),
     )
 
 
@@ -582,6 +600,54 @@ class SalonService(db.Model):
         CheckConstraint("price_minor >= 0", name="ck_service_price"),
         CheckConstraint("duration_minutes BETWEEN 5 AND 720", name="ck_service_duration"),
     )
+
+
+class ServiceStaff(db.Model):
+    """Non-login service staff (stylists/therapists) used for optional visit tracking."""
+
+    __tablename__ = "service_staff"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = db.Column(db.String(120), nullable=False)
+    phone = db.Column(db.String(32), nullable=True)
+    is_active = db.Column(db.Boolean, nullable=False, default=True)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+    updated_at = db.Column(UTCDateTime(), nullable=False, default=utcnow, onupdate=utcnow)
+
+    __table_args__ = (
+        db.Index("ix_service_staff_salon_active_name", "salon_id", "is_active", "name"),
+        CheckConstraint("length(trim(name)) > 0", name="ck_service_staff_name_nonempty"),
+    )
+
+
+class VisitService(db.Model):
+    """Immutable per-visit service and staff snapshot captured once when the owner saves visit details."""
+
+    __tablename__ = "visit_services"
+    id = db.Column(GUID(), primary_key=True, default=uuid.uuid4)
+    salon_id = db.Column(GUID(), db.ForeignKey("salons.id", ondelete="CASCADE"), nullable=False, index=True)
+    visit_id = db.Column(GUID(), db.ForeignKey("visits.id", ondelete="CASCADE"), nullable=False, index=True)
+    service_id = db.Column(GUID(), db.ForeignKey("salon_services.id", ondelete="SET NULL"), nullable=True)
+    service_staff_id = db.Column(GUID(), db.ForeignKey("service_staff.id", ondelete="SET NULL"), nullable=True)
+    service_name_snapshot = db.Column(db.String(120), nullable=False)
+    price_minor_snapshot = db.Column(db.Integer, nullable=False)
+    currency_snapshot = db.Column(db.String(3), nullable=False, default="INR")
+    staff_name_snapshot = db.Column(db.String(120), nullable=False)
+    sort_order = db.Column(db.Integer, nullable=False, default=0)
+    created_at = db.Column(UTCDateTime(), nullable=False, default=utcnow)
+
+    __table_args__ = (
+        db.Index("ix_visit_services_salon_visit", "salon_id", "visit_id"),
+        db.Index("ix_visit_services_salon_staff", "salon_id", "service_staff_id"),
+        db.Index("ix_visit_services_salon_service", "salon_id", "service_id"),
+        CheckConstraint("price_minor_snapshot >= 0", name="ck_visit_services_price_nonneg"),
+    )
+
+
+for _vs_ev in ("before_update", "before_delete"):
+    @event.listens_for(VisitService, _vs_ev)
+    def _block_visit_service_mutation(mapper, connection, target, _ev=_vs_ev):
+        raise ImmutableRecordError(f"visit_services is locked once saved and cannot be modified ({_ev})")
 
 
 class SalonMenuPhoto(db.Model):

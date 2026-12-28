@@ -489,13 +489,16 @@ def list_checkins(salon_id):
             refs_by_visit.add(ra.source_visit_id)
 
     from .models import SalonService
+    from .tracking import _load_visit_services_map, visit_details_metadata
 
+    now = datetime.now(timezone.utc)
     service_ids = {v.service_id for v, _ in q if v.service_id}
     service_names = (
         {s.id: s.name for s in SalonService.query.filter(SalonService.id.in_(service_ids)).all()}
         if service_ids
         else {}
     )
+    vs_map = _load_visit_services_map(salon.id, visit_ids)
     items = []
     for v, c in q:
         items.append(
@@ -517,9 +520,17 @@ def list_checkins(salon_id):
                 "void_reason": v.void_reason,
                 "rewards_unlocked": rewards_by_visit.get(v.id, []),
                 "triggered_referral": v.id in refs_by_visit,
+                **visit_details_metadata(v, vs_map.get(v.id, []), now),
             }
         )
-    return jsonify({"timezone": salon.timezone, "items": items})
+    return jsonify(
+        {
+            "timezone": salon.timezone,
+            "server_time": now.isoformat(),
+            "track_staff_services": bool(salon.track_staff_services),
+            "items": items,
+        }
+    )
 
 
 @api.post("/salons/<salon_id>/checkins/<visit_id>/void")

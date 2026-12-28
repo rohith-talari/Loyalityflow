@@ -29,6 +29,7 @@ type SettingsData = {
     winback_emails_enabled: boolean;
     service_reminders_enabled: boolean;
     sms_reminders_enabled: boolean;
+    track_staff_services?: boolean;
     winback_days: number;
     email_from_name: string;
     reply_to_email: string;
@@ -65,6 +66,12 @@ export default function SettingsPage() {
   const [radiusInput, setRadiusInput] = useState(100);
   const [kioskUrlOnce, setKioskUrlOnce] = useState("");
   const [kioskCopied, setKioskCopied] = useState(false);
+  const [serviceStaff, setServiceStaff] = useState<{ id: string; name: string; phone: string; is_active: boolean }[]>([]);
+  const [newStaffName, setNewStaffName] = useState("");
+  const [newStaffPhone, setNewStaffPhone] = useState("");
+  const [editingStaffId, setEditingStaffId] = useState<string | null>(null);
+  const [editingStaffName, setEditingStaffName] = useState("");
+  const [editingStaffPhone, setEditingStaffPhone] = useState("");
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
 
   useEffect(() => {
@@ -90,8 +97,14 @@ export default function SettingsPage() {
   const load = useCallback(async () => {
     if (!salonId) return;
     try {
-      const d = await ownerFetch<SettingsData>(`/api/salons/${encodeURIComponent(salonId)}/settings`);
+      const [d, stf] = await Promise.all([
+        ownerFetch<SettingsData>(`/api/salons/${encodeURIComponent(salonId)}/settings`),
+        ownerFetch<{ items: { id: string; name: string; phone: string; is_active: boolean }[] }>(
+          `/api/salons/${encodeURIComponent(salonId)}/service-staff`
+        ).catch(() => ({ items: [] })),
+      ]);
       setData(d);
+      setServiceStaff(stf.items || []);
       setAddressInput(d.salon.address || "");
       setRadiusInput(d.salon.geofence_radius_meters || 100);
     } catch (e) {
@@ -133,6 +146,7 @@ export default function SettingsPage() {
             winback_emails_enabled: f.get("winback_emails_enabled") === "on",
             service_reminders_enabled: f.get("service_reminders_enabled") === "on",
             sms_reminders_enabled: f.get("sms_reminders_enabled") === "on",
+            track_staff_services: f.get("track_staff_services") === "on",
             winback_days: Number(f.get("winback_days")),
             email_from_name: f.get("email_from_name"),
             reply_to_email: f.get("reply_to_email"),
@@ -151,6 +165,7 @@ export default function SettingsPage() {
           ? " Approximate location detected from address."
           : "";
       setNotice({ kind: "ok", text: `Settings saved.${locMsg}` });
+      window.dispatchEvent(new Event("lf:tracking-changed"));
       await load();
     } catch (err) {
       setNotice({ kind: "error", text: (err as Error).message });
@@ -172,6 +187,61 @@ export default function SettingsPage() {
       });
       form.reset();
       setNotice({ kind: "ok", text: "Team member added." });
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  async function addServiceStaff(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const cleanName = newStaffName.trim();
+    if (!cleanName) {
+      setNotice({ kind: "error", text: "Enter a name for the service staff member." });
+      return;
+    }
+    try {
+      await ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/service-staff`, {
+        body: { name: cleanName, phone: newStaffPhone.trim() || undefined },
+      });
+      setNewStaffName("");
+      setNewStaffPhone("");
+      setNotice({ kind: "ok", text: `Added ${cleanName} to service staff.` });
+      window.dispatchEvent(new Event("lf:tracking-changed"));
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  async function saveServiceStaffEdit(id: string) {
+    const cleanName = editingStaffName.trim();
+    if (!cleanName) {
+      setNotice({ kind: "error", text: "Staff name cannot be empty." });
+      return;
+    }
+    try {
+      await ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/service-staff/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: { name: cleanName, phone: editingStaffPhone.trim() },
+      });
+      setEditingStaffId(null);
+      setNotice({ kind: "ok", text: "Service staff updated." });
+      window.dispatchEvent(new Event("lf:tracking-changed"));
+      await load();
+    } catch (err) {
+      setNotice({ kind: "error", text: (err as Error).message });
+    }
+  }
+
+  async function toggleServiceStaffActive(id: string, nextActive: boolean) {
+    try {
+      await ownerFetch(`/api/salons/${encodeURIComponent(salonId)}/service-staff/${encodeURIComponent(id)}`, {
+        method: "PATCH",
+        body: { is_active: nextActive },
+      });
+      setNotice({ kind: "ok", text: nextActive ? "Service staff reactivated." : "Service staff deactivated. Past visits stay intact." });
+      window.dispatchEvent(new Event("lf:tracking-changed"));
       await load();
     } catch (err) {
       setNotice({ kind: "error", text: (err as Error).message });
@@ -424,6 +494,17 @@ export default function SettingsPage() {
               <input type="checkbox" name="sms_reminders_enabled" defaultChecked={data.salon.sms_reminders_enabled} key={`sms-rem-${data.salon.id}`} disabled={!isOwner} />
               <span>Send reminders by SMS to opted-in clients</span>
             </label>
+            <h3 style={{ marginTop: 18 }}>Optional visit tracking</h3>
+            <label className="check">
+              <input
+                type="checkbox"
+                name="track_staff_services"
+                defaultChecked={Boolean(data.salon.track_staff_services)}
+                key={`tss-${data.salon.id}`}
+                disabled={!isOwner}
+              />
+              <span>Track staff and services after scans (optional, stamps stay automatic, locked once saved)</span>
+            </label>
             <div className="row between muted small" style={{ margin: "10px 0 6px" }}>
               <span>Email opt-in: {data.email_stats.opted_in}</span>
               <span>Opted out: {data.email_stats.opted_out}</span>
@@ -506,7 +587,119 @@ export default function SettingsPage() {
           </section>
 
           <section className="panel">
-            <h2 style={{ marginTop: 0 }}>Team members</h2>
+            <div className="row between" style={{ gap: 8, flexWrap: "wrap", alignItems: "center", marginBottom: 6 }}>
+              <h2 style={{ margin: 0 }}>Service staff (no login)</h2>
+              <Link href={`/reports?salonId=${encodeURIComponent(salonId)}`} className="small">
+                Visits &amp; reports →
+              </Link>
+            </div>
+            <p className="muted small" style={{ marginTop: 0 }}>
+              Stylists and staff shown when recording optional visit details. No email or password needed. Solo owner? Just add yourself — you will be preselected automatically.
+            </p>
+            {serviceStaff.length === 0 && (
+              <p className="muted small" style={{ margin: "0 0 10px" }}>
+                No service staff added yet.
+              </p>
+            )}
+            {serviceStaff.map((s) => (
+              <div className="item" key={s.id} style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                {editingStaffId === s.id ? (
+                  <div style={{ display: "grid", gap: 8 }}>
+                    <input
+                      className="field"
+                      value={editingStaffName}
+                      onChange={(e) => setEditingStaffName(e.target.value)}
+                      placeholder="Staff name"
+                      maxLength={120}
+                    />
+                    <input
+                      className="field"
+                      value={editingStaffPhone}
+                      onChange={(e) => setEditingStaffPhone(e.target.value)}
+                      placeholder="Phone (optional)"
+                      maxLength={32}
+                    />
+                    <div className="grid-2" style={{ gap: 8 }}>
+                      <button type="button" className="button" onClick={() => void saveServiceStaffEdit(s.id)}>
+                        Save
+                      </button>
+                      <button type="button" className="button secondary" onClick={() => setEditingStaffId(null)}>
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="row between" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <div>
+                      <strong>{s.name}</strong>
+                      <div className="muted small">
+                        {s.phone || "No phone"} {!s.is_active && "• Inactive"}
+                      </div>
+                    </div>
+                    {isOwner && (
+                      <div className="row" style={{ gap: 6 }}>
+                        <button
+                          type="button"
+                          className="button secondary"
+                          style={{ minHeight: 36, padding: "6px 10px", fontSize: 11 }}
+                          onClick={() => {
+                            setEditingStaffId(s.id);
+                            setEditingStaffName(s.name);
+                            setEditingStaffPhone(s.phone || "");
+                          }}
+                        >
+                          Rename
+                        </button>
+                        <button
+                          type="button"
+                          className={s.is_active ? "button danger" : "button secondary"}
+                          style={{ minHeight: 36, padding: "6px 10px", fontSize: 11 }}
+                          onClick={() => void toggleServiceStaffActive(s.id, !s.is_active)}
+                        >
+                          {s.is_active ? "Deactivate" : "Reactivate"}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            ))}
+            {isOwner && (
+              <form
+                onSubmit={addServiceStaff}
+                style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid var(--border-hairline)" }}
+              >
+                <h3 style={{ marginTop: 0 }}>Add service staff</h3>
+                <label htmlFor="ss-name">
+                  Name (required)
+                  <input
+                    id="ss-name"
+                    className="field"
+                    value={newStaffName}
+                    onChange={(e) => setNewStaffName(e.target.value)}
+                    required
+                    maxLength={120}
+                    placeholder="e.g. Priya"
+                  />
+                </label>
+                <label htmlFor="ss-phone">
+                  Phone (optional)
+                  <input
+                    id="ss-phone"
+                    className="field"
+                    value={newStaffPhone}
+                    onChange={(e) => setNewStaffPhone(e.target.value)}
+                    maxLength={32}
+                    placeholder="Optional"
+                  />
+                </label>
+                <button className="button lg">Add service staff</button>
+              </form>
+            )}
+          </section>
+
+          <section className="panel">
+            <h2 style={{ marginTop: 0 }}>Team members (login accounts)</h2>
             {data.staff.map((m) => (
               <div className="item" key={m.id}>
                 <div>

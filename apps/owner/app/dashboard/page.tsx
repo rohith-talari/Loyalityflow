@@ -48,6 +48,8 @@ export default function DashboardPage() {
   const [overview, setOverview] = useState<Overview | null>(null);
   const [recent, setRecent] = useState<Checkin[]>([]);
   const [reviewClicks, setReviewClicks] = useState<number>(0);
+  const [trackingEnabled, setTrackingEnabled] = useState(false);
+  const [pendingDetailsCount, setPendingDetailsCount] = useState(0);
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -73,14 +75,17 @@ export default function DashboardPage() {
   const load = useCallback(async () => {
     if (!salonId) return;
     try {
-      const [ov, ci, rv] = await Promise.all([
+      const [ov, ci, rv, tq] = await Promise.all([
         ownerFetch<Overview>(`/api/salons/${encodeURIComponent(salonId)}/overview`),
         ownerFetch<{ items: Checkin[] }>(`/api/salons/${encodeURIComponent(salonId)}/checkins`),
         ownerFetch<{ click_count?: number }>(`/api/salons/${encodeURIComponent(salonId)}/reviews`).catch(() => ({ click_count: 0 })),
+        ownerFetch<{ enabled: boolean; pending_count: number }>(`/api/salons/${encodeURIComponent(salonId)}/tracking/queue`).catch(() => ({ enabled: false, pending_count: 0 })),
       ]);
       setOverview(ov);
       setRecent(ci.items.slice(0, 5));
       setReviewClicks(rv.click_count || 0);
+      setTrackingEnabled(Boolean(tq.enabled));
+      setPendingDetailsCount(Number(tq.pending_count || 0));
       setError("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -205,6 +210,19 @@ export default function DashboardPage() {
               Referrals
             </Link>
           </div>
+          {trackingEnabled && (
+            <div style={{ marginBottom: 16 }}>
+              <Link
+                href={`/reports${q}${pendingDetailsCount > 0 ? "&tab=pending" : "&tab=report"}`}
+                className="button secondary lg"
+                style={{ width: "100%" }}
+              >
+                {pendingDetailsCount > 0
+                  ? `Pending details (${pendingDetailsCount}) & reports`
+                  : "Visits & reports"}
+              </Link>
+            </div>
+          )}
           {reviewClicks > 0 && (
             <p className="muted small" style={{ margin: "-6px 0 12px" }}>
               Google review button clicks: <strong>{reviewClicks}</strong> (clicks only — not verified reviews).
