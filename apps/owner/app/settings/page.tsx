@@ -3,6 +3,7 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ApiError, ownerFetch, ownerLoginUrl, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, LoadingPanel, OwnerShell } from "../../lib/ui";
+import { LocationPicker } from "../../components/LocationPicker";
 
 type MeResponse = {
   user: { id: string; email: string; role: string; salon_id: string | null };
@@ -71,6 +72,8 @@ export default function SettingsPage() {
   const [salonId, setSalonId] = useState("");
   const [data, setData] = useState<SettingsData | null>(null);
   const [addressInput, setAddressInput] = useState("");
+  const [latInput, setLatInput] = useState("");
+  const [lngInput, setLngInput] = useState("");
   const [radiusInput, setRadiusInput] = useState(100);
   const [kioskUrlOnce, setKioskUrlOnce] = useState("");
   const [kioskCopied, setKioskCopied] = useState(false);
@@ -114,6 +117,8 @@ export default function SettingsPage() {
       setData(d);
       setServiceStaff(stf.items || []);
       setAddressInput(d.salon.address || "");
+      setLatInput(d.salon.latitude !== null ? String(d.salon.latitude) : "");
+      setLngInput(d.salon.longitude !== null ? String(d.salon.longitude) : "");
       setRadiusInput(d.salon.geofence_radius_meters || 100);
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
@@ -143,6 +148,9 @@ export default function SettingsPage() {
           body: {
             name: nextName,
             address: addressInput.trim(),
+            ...(latInput.trim() !== "" || lngInput.trim() !== ""
+              ? { latitude: latInput.trim() !== "" ? Number(latInput) : null, longitude: lngInput.trim() !== "" ? Number(lngInput) : null }
+              : {}),
             timezone: f.get("timezone"),
             cooldown_hours: Number(f.get("cooldown_hours")),
             geofence_radius_meters: Number(f.get("geofence_radius_meters")),
@@ -425,11 +433,19 @@ export default function SettingsPage() {
                 ))}
               </datalist>
             </label>
-            <p className="muted small" style={{ margin: "2px 0 14px" }}>
-              {data.salon.latitude !== null && data.salon.longitude !== null
-                ? "Salon location detected from your saved address."
-                : "Location will be detected automatically when you save a complete street address."}
-            </p>
+            <LocationPicker
+              latitude={latInput}
+              longitude={lngInput}
+              radiusMeters={radiusInput}
+              disabled={!isOwner}
+              onChange={(nextLat, nextLng) => {
+                setLatInput(nextLat);
+                setLngInput(nextLng);
+              }}
+              onAddressDetected={(addr) => {
+                if (!addressInput.trim()) setAddressInput(addr);
+              }}
+            />
             <div className="grid-2">
               <label htmlFor="st-rad">
                 Radius (meters)

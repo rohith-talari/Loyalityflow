@@ -3,11 +3,14 @@ import { FormEvent, useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { ownerFetch, setTabSessionSlot } from "../../lib/api";
 import { COMMON_TIMEZONES, OwnerShell } from "../../lib/ui";
+import { LocationPicker } from "../../components/LocationPicker";
 
 export default function SignupPage() {
   const [allowed, setAllowed] = useState<boolean | null>(null);
   const [configError, setConfigError] = useState("");
   const [address, setAddress] = useState("");
+  const [latInput, setLatInput] = useState("");
+  const [lngInput, setLngInput] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -35,6 +38,8 @@ export default function SignupPage() {
         body: {
           salon_name: salonName,
           address: address.trim(),
+          latitude: latInput.trim() !== "" ? Number(latInput) : undefined,
+          longitude: lngInput.trim() !== "" ? Number(lngInput) : undefined,
           full_name: f.get("full_name"),
           timezone: f.get("timezone"),
           email: f.get("email"),
@@ -104,9 +109,21 @@ export default function SignupPage() {
               placeholder="Door no, street, area, city, pincode"
             />
           </label>
-          <p className="muted small" style={{ marginTop: -8, marginBottom: 14 }}>
-            We detect your salon&apos;s location automatically from this address.
+          <p className="muted small" style={{ marginTop: -8, marginBottom: 8 }}>
+            Set your exact salon pin with GPS, drag the map pin, or type coordinates — or leave blank to detect from your address.
           </p>
+          <LocationPicker
+            latitude={latInput}
+            longitude={lngInput}
+            radiusMeters={100}
+            onChange={(nextLat, nextLng) => {
+              setLatInput(nextLat);
+              setLngInput(nextLng);
+            }}
+            onAddressDetected={(addr) => {
+              if (!address.trim()) setAddress(addr);
+            }}
+          />
           <label htmlFor="s-owner">
             Your name
             <input id="s-owner" className="field" name="full_name" maxLength={160} defaultValue="Owner" />
